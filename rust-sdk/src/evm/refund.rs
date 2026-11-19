@@ -275,7 +275,8 @@ impl Client {
         lock_token: Address,
     ) -> Result<EvmHtlc> {
         let stored = self
-            .get_stored_swap(id)?
+            .get_stored_swap_async(id)
+            .await?
             .ok_or_else(|| invalid("swap record missing"))?;
         let crate::types::GetSwapResponse::EvmToArkade(response) = &stored.response else {
             return Err(invalid("not an EVM to Arkade swap"));
@@ -319,7 +320,8 @@ impl Client {
         any_submitter: bool,
     ) -> Result<EvmHtlc> {
         let stored = self
-            .get_stored_swap(id)?
+            .get_stored_swap_async(id)
+            .await?
             .ok_or_else(|| invalid("swap record missing"))?;
         let mut context = EvmContext::from_response(&stored.response)?;
         // The funding tx created the lock under the terms before any rehash this
@@ -487,14 +489,15 @@ impl Client {
             claim_address: htlc.claimer.to_string(),
         });
         if recovered.is_some() || local.is_none_or(|local| !local.eq_ignore_ascii_case(&hash)) {
-            self.update_swap_metadata(
+            self.update_swap_metadata_async(
                 id,
                 SwapMetadata {
                     evm_fund_txid: Some(hash),
                     evm_recovered_lock: recovered,
                     ..Default::default()
                 },
-            )?;
+            )
+            .await?;
         }
         htlc.after_rehashes(wallet, &rehashes).await
     }
@@ -623,7 +626,7 @@ impl Client {
         crate::runtime::timeout(options.timeout, async {
             let _execution = self.evm_execution.lock().await;
             let stored = self
-                .get_stored_swap(id)?
+                .get_stored_swap_async(id).await?
                 .ok_or_else(|| invalid("swap record missing"))?;
             let metadata = stored.metadata;
             let pending = pending_refund(&metadata);
@@ -713,21 +716,21 @@ impl Client {
             if depositor {
                 super::depositor::ensure_gas(wallet, &tx).await?;
             }
-            self.update_swap_metadata(
+            self.update_swap_metadata_async(
                 id,
                 SwapMetadata {
                     evm_refund_started: Some(true),
                     ..Default::default()
                 },
-            )?;
+            ).await?;
             let hash = wallet.send_transaction(&tx).await?;
-            self.update_swap_metadata(
+            self.update_swap_metadata_async(
                 id,
                 SwapMetadata {
                     evm_refund_txid: Some(hash.to_string()),
                     ..Default::default()
                 },
-            )?;
+            ).await?;
             self.verified_refund(id, wallet, &htlc, hash).await
         })
         .await
@@ -773,7 +776,7 @@ impl Client {
             // retry does not depend on the API being up.
             let _execution = self.evm_execution.lock().await;
             let metadata = self
-                .get_stored_swap(id)?
+                .get_stored_swap_async(id).await?
                 .ok_or_else(|| invalid("swap record missing"))?
                 .metadata;
             let pending = pending_refund(&metadata);
@@ -879,21 +882,21 @@ impl Client {
             if depositor {
                 super::depositor::ensure_gas(wallet, &tx).await?;
             }
-            self.update_swap_metadata(
+            self.update_swap_metadata_async(
                 id,
                 SwapMetadata {
                     evm_refund_started: Some(true),
                     ..Default::default()
                 },
-            )?;
+            ).await?;
             let hash = wallet.send_transaction(&tx).await?;
-            self.update_swap_metadata(
+            self.update_swap_metadata_async(
                 id,
                 SwapMetadata {
                     evm_refund_txid: Some(hash.to_string()),
                     ..Default::default()
                 },
-            )?;
+            ).await?;
             self.verified_refund(id, wallet, &htlc, hash).await
         })
         .await
@@ -916,14 +919,15 @@ impl Client {
             return Err(invalid("refund receipt hash mismatch"));
         }
         if !receipt.success {
-            self.update_swap_metadata(
+            self.update_swap_metadata_async(
                 id,
                 SwapMetadata {
                     evm_refund_started: Some(false),
                     evm_refund_reverted: Some(hash.to_string()),
                     ..Default::default()
                 },
-            )?;
+            )
+            .await?;
             return Err(invalid(format!(
                 "refund transaction {hash} reverted and refunded nothing; the next call sends a new one while the HTLC is active"
             )));

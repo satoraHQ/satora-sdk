@@ -315,7 +315,8 @@ impl Client {
     ) -> Result<EvmReceipt> {
         let _execution = self.evm_execution.lock().await;
         let stored = self
-            .get_stored_swap(id)?
+            .get_stored_swap_async(id)
+            .await?
             .ok_or_else(|| invalid("recover or create the swap before funding"))?;
         refuse_submitted_funding(&stored.metadata)?;
         if stored.metadata.relay_signature_outstanding() {
@@ -447,25 +448,27 @@ impl Client {
         };
         let tx = transaction(wallet, options.coordinator, call.abi_encode());
         wallet.call(&tx).await?;
-        self.update_swap_metadata(
+        self.update_swap_metadata_async(
             id,
             SwapMetadata {
                 evm_fund_started: Some(true),
                 evm_coordinator_address: Some(options.coordinator.to_string()),
                 ..Default::default()
             },
-        )?;
+        )
+        .await?;
         let hash = wallet.send_transaction(&tx).await?;
         // A failure here is Storage after the broadcast; evm_fund_started makes a retry
         // fail with UnresolvedFunding rather than fund twice.
-        self.update_swap_metadata(
+        self.update_swap_metadata_async(
             id,
             SwapMetadata {
                 evm_fund_txid: Some(hash.to_string()),
                 evm_coordinator_address: Some(options.coordinator.to_string()),
                 ..Default::default()
             },
-        )?;
+        )
+        .await?;
         let receipt = wallet.wait_for_receipt(hash).await?;
         if !receipt.success {
             return Err(invalid(format!(
@@ -486,13 +489,14 @@ impl Client {
         }
         // The wallet replaced or sped up the transaction; refunds look up the mined one.
         if receipt.transaction_hash != hash {
-            self.update_swap_metadata(
+            self.update_swap_metadata_async(
                 id,
                 SwapMetadata {
                     evm_fund_txid: Some(receipt.transaction_hash.to_string()),
                     ..Default::default()
                 },
-            )?;
+            )
+            .await?;
         }
         Ok(receipt)
     }

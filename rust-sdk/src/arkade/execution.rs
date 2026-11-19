@@ -1049,7 +1049,7 @@ impl Client {
                 {
                     return Err(invalid("server swap details differ from the stored swap"));
                 }
-                self.persist_server_swap(stored.key_index, current)?;
+                self.persist_server_swap(stored.key_index, current).await?;
             }
             Err(error) => sdk_log!(
                 log,

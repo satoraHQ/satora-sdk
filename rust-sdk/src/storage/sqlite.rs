@@ -207,8 +207,7 @@ impl SwapStorage for SqliteSwapStorage {
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut record = Self::read_record(&tx, &self.wallet_id, swap_id)?
             .ok_or_else(|| Error::Storage("swap record not found".into()))?;
-        record.metadata.merge(metadata);
-        record.updated_at = super::record::now()?.max(record.updated_at);
+        record.merge_metadata(metadata)?;
         Self::write_record(&tx, &self.wallet_id, &record)?;
         tx.commit()?;
         Ok(())

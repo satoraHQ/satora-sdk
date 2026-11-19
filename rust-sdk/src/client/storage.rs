@@ -1,6 +1,7 @@
 use super::Client;
 use crate::Error;
 use crate::Result;
+use crate::storage::ClientStorage;
 use crate::storage::EvmKeySource;
 use crate::storage::StoredSwap;
 use crate::storage::SwapMetadata;
@@ -11,14 +12,14 @@ impl Client {
     /// Read a complete local snapshot without making a network request. An
     /// index-only store keeps no records, so the process-local copy is consulted.
     pub fn get_stored_swap(&self, id: &str) -> Result<Option<StoredSwap>> {
-        match self.storage.get_swap(id)? {
+        match self.storage.synchronous()?.get_swap(id)? {
             Some(record) => Ok(Some(record)),
             None => self.process_records.get_swap(id),
         }
     }
 
     pub fn list_all_swaps(&self) -> Result<Vec<StoredSwap>> {
-        let mut records = self.storage.list_swaps()?;
+        let mut records = self.storage.synchronous()?.list_swaps()?;
         let known: std::collections::HashSet<_> =
             records.iter().map(|r| r.response.id().to_owned()).collect();
         records.extend(
@@ -32,8 +33,9 @@ impl Client {
     }
 
     pub fn update_swap_metadata(&self, id: &str, metadata: SwapMetadata) -> Result<()> {
-        if self.storage.get_swap(id)?.is_some() {
-            self.storage.update_metadata(id, metadata)
+        let storage = self.storage.synchronous()?;
+        if storage.get_swap(id)?.is_some() {
+            storage.update_metadata(id, metadata)
         } else {
             self.process_records.update_metadata(id, metadata)
         }
@@ -41,19 +43,65 @@ impl Client {
 
     /// Forget the local record. This does not cancel a swap or reset key allocation.
     pub fn delete_swap(&self, id: &str) -> Result<()> {
-        self.storage.delete_swap(id)?;
+        self.storage.synchronous()?.delete_swap(id)?;
         self.process_records.delete_swap(id)
     }
 
     /// Forget this wallet's local records without resetting key allocation.
     pub fn clear_swap_storage(&self) -> Result<()> {
-        self.storage.clear()?;
+        self.storage.synchronous()?.clear()?;
         self.process_records.clear()
     }
 
     #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
     pub(crate) fn unreadable_swaps(&self) -> Result<Vec<(String, String)>> {
-        self.storage.unreadable_swaps()
+        self.storage.synchronous()?.unreadable_swaps()
+    }
+
+    /// Read a complete local snapshot, awaiting the configured backend if needed.
+    pub async fn get_stored_swap_async(&self, id: &str) -> Result<Option<StoredSwap>> {
+        match &self.storage {
+            ClientStorage::Sync(_) => self.get_stored_swap(id),
+            ClientStorage::Async(store) => ClientStorage::load(store.as_ref(), id).await,
+        }
+    }
+
+    /// List this wallet's stored swap records. A malformed record returned
+    /// by a custom async store fails the list with a storage error.
+    pub async fn list_all_swaps_async(&self) -> Result<Vec<StoredSwap>> {
+        match &self.storage {
+            ClientStorage::Sync(_) => self.list_all_swaps(),
+            ClientStorage::Async(store) => {
+                let mut records = store.list_swaps().await?;
+                records.iter().try_for_each(StoredSwap::validate)?;
+                records.sort_by(|a, b| a.response.id().cmp(b.response.id()));
+                Ok(records)
+            }
+        }
+    }
+
+    /// Merge metadata and wait for it to commit.
+    pub async fn update_swap_metadata_async(&self, id: &str, metadata: SwapMetadata) -> Result<()> {
+        match &self.storage {
+            ClientStorage::Sync(_) => self.update_swap_metadata(id, metadata),
+            ClientStorage::Async(store) => store.update_metadata(id, metadata).await,
+        }
+    }
+
+    /// Forget a record without resetting allocation.
+    pub async fn delete_swap_async(&self, id: &str) -> Result<()> {
+        match &self.storage {
+            ClientStorage::Sync(_) => self.delete_swap(id),
+            ClientStorage::Async(store) => store.delete_swap(id).await,
+        }
+    }
+
+    /// Forget this wallet's records without resetting allocation.
+    pub async fn clear_swap_storage_async(&self) -> Result<()> {
+        match &self.storage {
+            ClientStorage::Sync(_) => self.clear_swap_storage(),
+            ClientStorage::Async(store) => store.clear().await,
+        }
     }
 
     /// Refresh an existing local swap, retaining its execution metadata.
@@ -62,25 +110,39 @@ impl Client {
     pub async fn refresh_swap(&self, id: &str) -> Result<GetSwapResponse> {
         let index = self
             .storage
-            .get_swap_key_index(id)?
+            .get_swap_key_index(id)
+            .await?
             .ok_or_else(|| Error::Storage("swap key index not found".into()))?;
         let response = self.get_swap_details(id).await?;
-        self.persist_server_swap(index, response.clone())?;
+        self.persist_server_swap(index, response.clone()).await?;
         Ok(response)
     }
 
     /// Persists a server snapshot from refresh or recovery.
-    pub(crate) fn persist_server_swap(&self, index: u32, response: GetSwapResponse) -> Result<()> {
+    pub(crate) async fn persist_server_swap(
+        &self,
+        index: u32,
+        response: GetSwapResponse,
+    ) -> Result<()> {
         let id = response.id().to_owned();
-        let journal_unknown = self.process_records.get_swap(&id)?.is_none();
+        let journal_unknown =
+            !self.storage.is_async() && self.process_records.get_swap(&id)?.is_none();
         let evm_source = matches!(
             response,
             GetSwapResponse::EvmToBitcoin(_)
                 | GetSwapResponse::EvmToArkade(_)
                 | GetSwapResponse::EvmToLightning(_)
         );
-        self.persist_swap(index, response)?;
-        if journal_unknown && evm_source && self.storage.get_swap(&id)?.is_none() {
+        let mut metadata = SwapMetadata::default();
+        if evm_source && self.storage.is_async() && self.get_stored_swap_async(&id).await?.is_none()
+        {
+            // A server snapshot cannot tell whether this wallet submitted funding
+            // before the original local journal was lost.
+            metadata.evm_fund_started = Some(true);
+        }
+        self.persist_swap_with_metadata(index, response, metadata)
+            .await?;
+        if journal_unknown && evm_source && self.storage.synchronous()?.get_swap(&id)?.is_none() {
             // This store keeps no journal, so a funding sent before a restart or by
             // another Client is invisible here. Treat it as unresolved, not absent.
             self.process_records.update_metadata(
@@ -94,11 +156,7 @@ impl Client {
         Ok(())
     }
 
-    pub(super) fn persist_swap(&self, index: u32, response: GetSwapResponse) -> Result<()> {
-        self.persist_swap_with_metadata(index, response, SwapMetadata::default())
-    }
-
-    pub(super) fn persist_swap_with_metadata(
+    pub(super) async fn persist_swap_with_metadata(
         &self,
         index: u32,
         response: GetSwapResponse,
@@ -146,8 +204,16 @@ impl Client {
             .transpose()?;
         metadata.evm_key_source = evm_key_source;
         let record = StoredSwap::new(index, response, metadata)?;
-        self.storage.store_swap(record.clone())?;
-        if self.storage.get_swap(record.response.id())?.is_none() {
+        if self.storage.is_async() {
+            return self.storage.store_swap(record).await;
+        }
+        self.storage.store_swap(record.clone()).await?;
+        if self
+            .storage
+            .synchronous()?
+            .get_swap(record.response.id())?
+            .is_none()
+        {
             self.process_records.store_swap(record)?;
         }
         Ok(())

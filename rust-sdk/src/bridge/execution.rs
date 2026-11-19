@@ -203,13 +203,16 @@ impl Client {
     fn load_journal(&self, journal: Journal<'_>) -> Result<Option<BridgeOperation>> {
         match journal {
             Journal::Swap { id, key } => self.bridge_operation(id, key),
-            Journal::Burn { key, .. } => self.storage.get_bridge_journal(key),
+            Journal::Burn { key, .. } => self.storage.synchronous()?.get_bridge_journal(key),
         }
     }
     fn save_journal(&self, journal: Journal<'_>, operation: BridgeOperation) -> Result<()> {
         match journal {
             Journal::Swap { id, key } => self.save_bridge_operation(id, key, operation),
-            Journal::Burn { key, .. } => self.storage.put_bridge_journal(key, operation),
+            Journal::Burn { key, .. } => self
+                .storage
+                .synchronous()?
+                .put_bridge_journal(key, operation),
         }
     }
     pub(super) async fn bridge_receipt(

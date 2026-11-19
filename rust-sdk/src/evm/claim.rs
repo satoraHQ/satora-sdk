@@ -123,7 +123,8 @@ impl Client {
         verify_live: bool,
     ) -> Result<ClaimMaterial> {
         let stored = self
-            .get_stored_swap(id)?
+            .get_stored_swap_async(id)
+            .await?
             .ok_or_else(|| invalid("swap record missing"))?;
         if verify_live
             && (stored.metadata.evm_claim_txid.is_some()
@@ -243,22 +244,24 @@ impl Client {
                 .await?;
             // The preimage is only sent to RPC after the funded identity and deadline checks.
             wallet.call(&tx).await?;
-            self.update_swap_metadata(
+            self.update_swap_metadata_async(
                 id,
                 SwapMetadata {
                     evm_claim_started: Some(true),
                     ..Default::default()
                 },
-            )?;
+            )
+            .await?;
             let hash = wallet.send_transaction(&tx).await?;
-            self.update_swap_metadata(
+            self.update_swap_metadata_async(
                 id,
                 SwapMetadata {
                     evm_claim_txid: Some(hash.to_string()),
                     target_address: Some(options.destination.to_string()),
                     ..Default::default()
                 },
-            )?;
+            )
+            .await?;
             let receipt = wallet.wait_for_receipt(hash).await?;
             material
                 .htlc
@@ -354,7 +357,8 @@ impl Client {
         destination: Address,
     ) -> Result<RedeemCalldata> {
         let stored = self
-            .get_stored_swap(id)?
+            .get_stored_swap_async(id)
+            .await?
             .ok_or_else(|| invalid("swap record missing"))?;
         let mut query = vec![("destination", destination.to_string())];
         if let Some(recipient) = stored.metadata.bridge_recipient {
@@ -416,8 +420,8 @@ impl Client {
             let typed = material.typed_data(&options,calls_hash)?;
             let signature = wallet.sign_typed_data(&typed).await?;
             let signature = verify_signature(signature,typed.digest,wallet.address())?;
-            let stored = self.get_stored_swap(id)?.ok_or_else(|| invalid("swap record missing"))?;
-            self.update_swap_metadata(id,SwapMetadata {evm_claim_started:Some(true),..Default::default()})?;
+            let stored = self.get_stored_swap_async(id).await?.ok_or_else(|| invalid("swap record missing"))?;
+            self.update_swap_metadata_async(id,SwapMetadata {evm_claim_started:Some(true),..Default::default()}).await?;
             // The daemon can hold this until its relay goes out, so the operation deadline
             // bounds this request instead of the client-wide timeout.
             let response = self.api_request(Method::POST,self.swap_action_url(id,"claim-gasless")?).timeout(crate::runtime::http_timeout(options.timeout)).json(&json!({
@@ -430,7 +434,7 @@ impl Client {
             // name yet, so the claim flag stays set. The caller releases it only if the
             // server abandons the relay and the swap reads server-funded again.
             let hash = if submitted.tx_hash.is_empty() { None } else { Some(parse::<B256>(&submitted.tx_hash)?.to_string()) };
-            self.update_swap_metadata(id,SwapMetadata { evm_claim_txid:hash,target_address:Some(options.destination.to_string()),..Default::default() })?;
+            self.update_swap_metadata_async(id,SwapMetadata { evm_claim_txid:hash,target_address:Some(options.destination.to_string()),..Default::default() }).await?;
             Ok(submitted)
         }).await.map_err(|_| Error::Timeout("gasless EVM claim timed out".into()))?
     }
@@ -569,7 +573,8 @@ impl Client {
     pub async fn attach_evm_claim_transaction(&self, id: &str, hash: B256) -> Result<()> {
         let _guard = self.evm_execution.lock().await;
         let stored = self
-            .get_stored_swap(id)?
+            .get_stored_swap_async(id)
+            .await?
             .ok_or_else(|| invalid("swap record missing"))?;
         if hash.is_zero()
             || stored.metadata.evm_claim_started != Some(true)
@@ -577,13 +582,14 @@ impl Client {
         {
             return Err(invalid("no unresolved claim submission to reconcile"));
         }
-        self.update_swap_metadata(
+        self.update_swap_metadata_async(
             id,
             SwapMetadata {
                 evm_claim_txid: Some(hash.to_string()),
                 ..Default::default()
             },
         )
+        .await
     }
 
     /// Resolve a submitted claim operation without releasing the preimage again.
@@ -609,7 +615,8 @@ impl Client {
     ) -> Result<Option<B256>> {
         let _execution = self.evm_execution.lock().await;
         let stored = self
-            .get_stored_swap(id)?
+            .get_stored_swap_async(id)
+            .await?
             .ok_or_else(|| invalid("swap record missing"))?;
         if let Some(hash) = stored.metadata.evm_claim_txid {
             return Ok(Some(parse(&hash)?));
@@ -636,13 +643,14 @@ impl Client {
             op,
             hash,
         )?;
-        self.update_swap_metadata(
+        self.update_swap_metadata_async(
             id,
             SwapMetadata {
                 evm_claim_txid: Some(hash.to_string()),
                 ..Default::default()
             },
-        )?;
+        )
+        .await?;
         Ok(Some(hash))
     }
 }

@@ -101,6 +101,42 @@ WebDriver on your path. Pass `node` or `browser` to run either runtime on its
 own. Both use a local mock swap API and EVM RPC and simulate transaction
 submission and receipts.
 
+## Async swap storage
+
+Use `ClientBuilder::async_storage` with an `AsyncSwapStorage` implementation
+for stores that await I/O, such as IndexedDB. Pass an `Arc` on native targets
+or an `Rc` on WASM. The store holds complete records for one wallet, separate
+from the mnemonic. The builder still takes a mnemonic, xprv, or the existing
+synchronous wallet storage. A host can load its mnemonic asynchronously
+before constructing the client.
+
+Direct Lightning/EVM creation, polling, refresh, and recovery await the selected
+store. Use `get_stored_swap_async`, `list_all_swaps_async`,
+`update_swap_metadata_async`, `delete_swap_async`, and
+`clear_swap_storage_async` for local records. Direct EVM wallet funding,
+claims, and refunds also await the execution journal. Use
+`fund_swap_with_wallet`, `claim_evm_with_wallet`,
+`refund_evm_with_wallet`, or `collab_refund_evm_with_wallet`.
+Tracker, Arkade, bridge execution, gasless deposit funding, sponsored
+UserOperation claims, and Lightning invoice replacement still require
+synchronous storage. WASM client and builder values stay on the JS thread.
+
+If an EVM-source swap is recovered without a local record, treat its funding
+as unresolved. Attach a known transaction hash and verify its receipt, or
+confirm that nothing was sent before releasing the reservation.
+
+Allocate indices and merge records in atomic store transactions. Use
+`StoredSwap::merge` and `StoredSwap::merge_metadata` to preserve existing
+record invariants. Return success after the transaction commits. If the
+future is cancelled, the write may still have committed. Use one client and
+its clones for execution against a store. Separate clients, browser tabs, and
+devices need coordination beyond local metadata merges.
+
+Native callers can use `AsyncSqliteSwapStorage::open` with the wallet's
+recovery xpub as the wallet ID. The adapter uses Tokio's blocking pool and
+opens the same SQLite files as the synchronous store. Existing storage APIs
+and the native .NET wrapper keep their synchronous behavior.
+
 ## Current coverage
 
 | Operation                 | Rust support                                                                                                                                                                                |

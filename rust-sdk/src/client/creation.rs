@@ -169,6 +169,22 @@ impl Client {
         options: SwapOptions,
     ) -> Result<Swap> {
         use SwapCreation::*;
+        if self.storage.is_async()
+            && (options.bridge.is_some()
+                || !matches!(&request, LightningToEvm { .. } | EvmToLightning { .. }))
+        {
+            return Err(Error::InvalidSwap(
+                "async swap storage supports direct Lightning/EVM swaps".into(),
+            ));
+        }
+        if self.storage.is_async()
+            && matches!(&request, EvmToLightning { .. })
+            && options.gasless == Some(true)
+        {
+            return Err(Error::InvalidSwap(
+                "gasless deposit funding requires synchronous swap storage".into(),
+            ));
+        }
         #[cfg(not(all(feature = "native-rails", not(target_family = "wasm"))))]
         if !matches!(
             &request,
@@ -391,7 +407,7 @@ impl Client {
             .log
             .child("create/retry", "create.retry_on_hash_collision");
         for attempt in 1..=MAX_KEY_INDEX_GRIND_ATTEMPTS {
-            let index = self.storage.next_key_index()?;
+            let index = self.storage.next_key_index().await?;
             let result = async {
                 let params = signer.derive_swap_params(index)?;
                 let pk = json!(hex::encode(params.public_key));
@@ -490,7 +506,8 @@ impl Client {
                         ));
                     }
                 }
-                self.persist_swap_with_metadata(index, response.clone(), metadata.clone())?;
+                self.persist_swap_with_metadata(index, response.clone(), metadata.clone())
+                    .await?;
                 if let Some(sent) = &deposit_address {
                     check_deposit_address(&response, sent)?;
                 }
@@ -525,7 +542,7 @@ impl Client {
             }
             // TypeScript skips ten additional indices after a collision.
             for _ in 0..10 {
-                self.storage.next_key_index()?;
+                self.storage.next_key_index().await?;
             }
         }
         Err(Error::InvalidSwap(

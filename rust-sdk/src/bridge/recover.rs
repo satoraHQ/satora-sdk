@@ -232,13 +232,16 @@ impl Client {
         }
         let mut entry = self
             .storage
+            .synchronous()?
             .get_bridge_journal(journal_key)?
             .ok_or_else(|| invalid("no recovery entry under this key"))?;
         if entry.complete || entry.transaction_hash.is_some() {
             return Err(invalid("recovery transaction already recorded"));
         }
         entry.transaction_hash = Some(hash.to_string());
-        self.storage.put_bridge_journal(journal_key, entry)
+        self.storage
+            .synchronous()?
+            .put_bridge_journal(journal_key, entry)
     }
 
     /// Forget an unfinished recovery entry so the next run submits again. Only for
@@ -248,18 +251,26 @@ impl Client {
         let _guard = self.evm_execution.lock().await;
         let entry = self
             .storage
+            .synchronous()?
             .get_bridge_journal(journal_key)?
             .ok_or_else(|| invalid("no recovery entry under this key"))?;
         if entry.complete {
             return Err(invalid("a completed recovery cannot be released"));
         }
-        self.storage.remove_bridge_journal(journal_key)
+        self.storage
+            .synchronous()?
+            .remove_bridge_journal(journal_key)
     }
 
     pub(super) fn cctp_recovery_recorded(&self, source_domain: u32, nonce: B256) -> Result<bool> {
         let key = recovery_key(source_domain, nonce);
         for key in [format!("{key}:mint"), format!("{key}:sweep"), key] {
-            if self.storage.get_bridge_journal(&key)?.is_some() {
+            if self
+                .storage
+                .synchronous()?
+                .get_bridge_journal(&key)?
+                .is_some()
+            {
                 return Ok(true);
             }
         }
@@ -471,6 +482,7 @@ impl Client {
         };
         let recorded_mint = || -> Result<Option<B256>> {
             self.storage
+                .synchronous()?
                 .get_bridge_journal(&mint_key)?
                 .and_then(|entry| entry.transaction_hash)
                 .map(|hash| crate::evm::parse(&hash))
@@ -482,7 +494,7 @@ impl Client {
         let swap_id = self.recovery_guard(account, decoded.nonce)?;
         // Each mode journals its transfer under its own key, and neither resumes the
         // other's. A completed wallet mint with no sweep entry sent nothing onward.
-        let journaled = |key: &str| self.storage.get_bridge_journal(key);
+        let journaled = |key: &str| self.storage.synchronous()?.get_bridge_journal(key);
         let other_mode = match mode {
             BridgeSubmission::UserOperation(_) => {
                 if journaled(&sweep_key)?.is_some() {

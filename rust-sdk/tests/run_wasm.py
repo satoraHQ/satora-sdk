@@ -45,6 +45,17 @@ class Api(BaseHTTPRequestHandler):
             self.reply({"jsonrpc": "2.0", "id": req["id"], "result": result})
             return
 
+        if self.path == "/swap/recover":
+            records = sorted(self.swaps.values(), key=lambda swap: swap["id"])
+            self.reply({
+                "swaps": [swap | {"index": index} for index, swap in enumerate(records)],
+                "highest_index": 1,
+                "next_index": 2,
+                "scanned_until": 1,
+                "complete": True,
+            })
+            return
+
         if self.path == "/swap/lightning/evm":
             if req.get("hash_lock") != "0x" + HOLD["payment_hash"]:
                 self.reply({"message": "unexpected hold invoice hash"}, status=400)

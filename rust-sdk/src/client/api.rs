@@ -189,7 +189,8 @@ impl Client {
             }
             let params = signer.derive_swap_params(recovered.index)?;
             check_new_lightning_swap(&recovered.swap, &params.hash_lock)?;
-            self.check_swap_snapshot(recovered.swap.id(), &recovered.swap)?;
+            self.check_swap_snapshot(recovered.swap.id(), &recovered.swap)
+                .await?;
             let (actual, expected) = match &recovered.swap {
                 GetSwapResponse::ArkadeToLightning(r) => {
                     (&r.sender_pk, hex::encode(params.public_key))
@@ -228,9 +229,12 @@ impl Client {
                 )));
             }
         }
-        self.storage.ensure_next_key_index(recovery.next_index)?;
+        self.storage
+            .ensure_next_key_index(recovery.next_index)
+            .await?;
         for recovered in &recovery.swaps {
-            self.persist_server_swap(recovered.index, recovered.swap.clone())?;
+            self.persist_server_swap(recovered.index, recovered.swap.clone())
+                .await?;
         }
         Ok(recovery)
     }

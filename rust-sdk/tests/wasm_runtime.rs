@@ -1,8 +1,15 @@
 #![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 
+use gloo_timers::future::TimeoutFuture;
+use lendaswap_sdk::AsyncSwapStorage;
 use lendaswap_sdk::Client;
 use lendaswap_sdk::Error;
+use lendaswap_sdk::InMemorySwapStorage;
 use lendaswap_sdk::Signer;
+use lendaswap_sdk::StorageFuture;
+use lendaswap_sdk::StoredSwap;
+use lendaswap_sdk::SwapMetadata;
+use lendaswap_sdk::SwapStorage;
 use lendaswap_sdk::types::EvmAsset;
 use lendaswap_sdk::types::GetSwapResponse;
 use lendaswap_sdk::types::LightningDestination;
@@ -12,19 +19,91 @@ use lendaswap_sdk::types::SwapOptions;
 use lendaswap_sdk::types::SwapStatus;
 use lendaswap_sdk::types::TokenId;
 use serde_json::Value;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 use wasm_bindgen_test::wasm_bindgen_test;
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
+#[derive(Default)]
+struct YieldingStore {
+    memory: InMemorySwapStorage,
+    fail_next_metadata: Cell<bool>,
+    fail_next_funding_hash: Cell<bool>,
+    pause_after_commit: Cell<bool>,
+    committed: tokio::sync::Notify,
+}
+
+impl YieldingStore {
+    fn operation<'a, T>(
+        &'a self,
+        op: impl FnOnce() -> lendaswap_sdk::Result<T> + 'a,
+    ) -> StorageFuture<'a, T> {
+        Box::pin(async move {
+            TimeoutFuture::new(0).await;
+            op()
+        })
+    }
+}
+
+impl AsyncSwapStorage for YieldingStore {
+    fn next_key_index(&self) -> StorageFuture<'_, u32> {
+        self.operation(|| self.memory.next_key_index())
+    }
+
+    fn ensure_next_key_index(&self, next: u32) -> StorageFuture<'_, ()> {
+        self.operation(move || self.memory.ensure_next_key_index(next))
+    }
+
+    fn store_swap(&self, record: StoredSwap) -> StorageFuture<'_, ()> {
+        self.operation(move || self.memory.store_swap(record))
+    }
+
+    fn get_swap<'a>(&'a self, id: &'a str) -> StorageFuture<'a, Option<StoredSwap>> {
+        self.operation(move || self.memory.get_swap(id))
+    }
+
+    fn list_swaps(&self) -> StorageFuture<'_, Vec<StoredSwap>> {
+        self.operation(|| self.memory.list_swaps())
+    }
+
+    fn update_metadata<'a>(&'a self, id: &'a str, metadata: SwapMetadata) -> StorageFuture<'a, ()> {
+        Box::pin(async move {
+            TimeoutFuture::new(0).await;
+            if self.fail_next_metadata.replace(false)
+                || (metadata.evm_fund_txid.is_some() && self.fail_next_funding_hash.replace(false))
+            {
+                return Err(Error::Storage("fixture write refused".into()));
+            }
+            self.memory.update_metadata(id, metadata)?;
+            if self.pause_after_commit.replace(false) {
+                self.committed.notify_one();
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_swap<'a>(&'a self, id: &'a str) -> StorageFuture<'a, ()> {
+        self.operation(move || self.memory.delete_swap(id))
+    }
+
+    fn clear(&self) -> StorageFuture<'_, ()> {
+        self.operation(|| self.memory.clear())
+    }
+}
+
 #[wasm_bindgen_test]
 async fn lightning_evm_round_trip() {
     let base_url = option_env!("SATORA_WASM_TEST_URL")
         .expect("run python3 tests/run_wasm.py to start the fixture API");
+    let store = Rc::new(YieldingStore::default());
     let client = Client::builder()
         .base_url(base_url)
         .mnemonic(MNEMONIC)
+        .async_storage(store.clone())
         .build()
         .unwrap();
     assert_ne!(Signer::generate(12).unwrap().mnemonic(), Some(MNEMONIC));
@@ -56,17 +135,31 @@ async fn lightning_evm_round_trip() {
     let payout_invoice = fixtures["evm_to_lightning"]["client_lightning_invoice"]
         .as_str()
         .unwrap();
+    let sell_request = SwapCreation::EvmToLightning {
+        source: asset,
+        destination: LightningDestination::Invoice(payout_invoice.into()),
+    };
+    assert!(matches!(
+        client
+            .create_swap_request(
+                sell_request.clone(),
+                SwapOptions {
+                    gasless: Some(true),
+                    ..Default::default()
+                }
+            )
+            .await,
+        Err(Error::InvalidSwap(_))
+    ));
     let sell = client
-        .create_swap_request(
-            SwapCreation::EvmToLightning {
-                source: asset,
-                destination: LightningDestination::Invoice(payout_invoice.into()),
-            },
-            SwapOptions::default(),
-        )
+        .create_swap_request(sell_request, SwapOptions::default())
         .await
         .unwrap();
-    let stored = client.get_stored_swap(&sell.id).unwrap().unwrap();
+    let stored = client
+        .get_stored_swap_async(&sell.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.key_index, 1);
     assert!(matches!(
         stored.response,
@@ -74,7 +167,25 @@ async fn lightning_evm_round_trip() {
     ));
 
     #[cfg(feature = "gasless")]
-    funding::fund(&client, base_url, &sell.id).await;
+    funding::fund(&client, &store, base_url, &sell.id).await;
+
+    assert!(matches!(
+        client.get_stored_swap(&sell.id),
+        Err(Error::Storage(_))
+    ));
+    let restarted = Client::builder()
+        .base_url(base_url)
+        .mnemonic(MNEMONIC)
+        .async_storage(store.clone())
+        .build()
+        .unwrap();
+    restarted.recover_swaps(None).await.unwrap();
+    let records = restarted.list_all_swaps_async().await.unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].key_index, 0);
+    assert_eq!(records[1].key_index, 1);
+    #[cfg(feature = "gasless")]
+    assert!(records[1].metadata.evm_fund_txid.is_some());
 
     assert!(matches!(
         client
@@ -107,9 +218,12 @@ mod funding {
     use super::GetSwapResponse;
     use super::MNEMONIC;
     use super::Signer;
+    use super::YieldingStore;
     use alloy::sol;
     use alloy::sol_types::SolCall;
     use alloy::sol_types::SolEvent;
+    use lendaswap_sdk::Error;
+    use lendaswap_sdk::SwapMetadata;
     use lendaswap_sdk::evm::Address;
     use lendaswap_sdk::evm::B256;
     use lendaswap_sdk::evm::Bytes;
@@ -119,11 +233,13 @@ mod funding {
     use lendaswap_sdk::evm::EvmTypedData;
     use lendaswap_sdk::evm::EvmWallet;
     use lendaswap_sdk::evm::FundingOptions;
+    use lendaswap_sdk::evm::RefundOptions;
     use lendaswap_sdk::evm::RpcWallet;
     use lendaswap_sdk::evm::Signature;
     use lendaswap_sdk::evm::U256;
     use lendaswap_sdk::evm::WalletFuture;
     use lendaswap_sdk::evm::htlc::EvmHtlc;
+    use std::cell::Cell;
     use std::rc::Rc;
 
     sol! {
@@ -134,6 +250,7 @@ mod funding {
         rpc: Rc<RpcWallet>,
         lock: EvmHtlc,
         coordinator: Address,
+        sends: Cell<u32>,
     }
 
     impl EvmWallet for TestWallet {
@@ -160,6 +277,7 @@ mod funding {
                     tx.data[..4],
                     lendaswap_sdk::aa::abi::IHTLCCoordinator::executeAndCreateWithPermit2Call::SELECTOR
                 );
+                self.sends.set(self.sends.get() + 1);
                 Ok(B256::repeat_byte(0xaa))
             })
         }
@@ -190,8 +308,8 @@ mod funding {
         }
     }
 
-    pub async fn fund(client: &Client, base_url: &str, id: &str) {
-        let record = client.get_stored_swap(id).unwrap().unwrap();
+    pub async fn fund(client: &Client, store: &YieldingStore, base_url: &str, id: &str) {
+        let record = client.get_stored_swap_async(id).await.unwrap().unwrap();
         let GetSwapResponse::EvmToLightning(swap) = record.response else {
             panic!("expected an EVM to Lightning swap");
         };
@@ -208,6 +326,7 @@ mod funding {
         let wallet = TestWallet {
             rpc: Rc::new(rpc),
             coordinator,
+            sends: Cell::new(0),
             lock: EvmHtlc {
                 chain_id,
                 address: swap.evm_htlc_address.parse().unwrap(),
@@ -219,30 +338,91 @@ mod funding {
                 timelock: swap.evm_refund_locktime.try_into().unwrap(),
             },
         };
-        let receipt = client
-            .fund_swap_with_wallet(
+        let options = FundingOptions {
+            coordinator,
+            htlc: swap.evm_htlc_address.parse().unwrap(),
+            lock_token,
+            max_source_amount: U256::from(100_000),
+            allowed_call_targets: Vec::new(),
+            timeout: Duration::from_secs(10),
+        };
+        store.fail_next_metadata.set(true);
+        assert!(matches!(
+            client
+                .fund_swap_with_wallet(id, &wallet, options.clone())
+                .await,
+            Err(Error::Storage(_))
+        ));
+        assert_eq!(wallet.sends.get(), 0);
+        store.pause_after_commit.set(true);
+        // The store commits but has not acknowledged the reservation. Cancel
+        // the caller while it is still waiting for the write.
+        tokio::select! {
+            () = store.committed.notified() => {}
+            result = client.fund_swap_with_wallet(id, &wallet, options.clone()) => {
+                panic!("funding returned before cancellation: {result:?}");
+            }
+        }
+        assert_eq!(wallet.sends.get(), 0);
+        assert!(matches!(
+            client
+                .fund_swap_with_wallet(id, &wallet, options.clone())
+                .await,
+            Err(Error::UnresolvedFunding(_))
+        ));
+        // The fixture can prove nothing was sent. Clear the test reservation
+        // explicitly so the happy path can exercise submission and receipts.
+        client
+            .update_swap_metadata_async(
+                id,
+                SwapMetadata {
+                    evm_fund_started: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        store.fail_next_funding_hash.set(true);
+        assert!(matches!(
+            client
+                .fund_swap_with_wallet(id, &wallet, options.clone())
+                .await,
+            Err(Error::Storage(_))
+        ));
+        assert_eq!(wallet.sends.get(), 1);
+        assert!(matches!(
+            client.fund_swap_with_wallet(id, &wallet, options).await,
+            Err(Error::UnresolvedFunding(_))
+        ));
+        let hash = B256::repeat_byte(0xaa);
+        client
+            .attach_evm_funding_transaction(id, hash)
+            .await
+            .unwrap();
+        let funded = client
+            .get_funded_evm_htlc(
                 id,
                 &wallet,
-                FundingOptions {
-                    coordinator,
-                    htlc: swap.evm_htlc_address.parse().unwrap(),
+                &RefundOptions {
+                    htlc: wallet.lock.address,
                     lock_token,
-                    max_source_amount: U256::from(100_000),
-                    allowed_call_targets: Vec::new(),
+                    coordinator: Some(coordinator),
                     timeout: Duration::from_secs(10),
                 },
             )
             .await
             .unwrap();
-        assert_eq!(receipt.transaction_hash, B256::repeat_byte(0xaa));
+        assert_eq!(funded, wallet.lock);
+        assert_eq!(wallet.sends.get(), 1);
         assert_eq!(
             client
-                .get_stored_swap(id)
+                .get_stored_swap_async(id)
+                .await
                 .unwrap()
                 .unwrap()
                 .metadata
                 .evm_fund_txid,
-            Some(receipt.transaction_hash.to_string()),
+            Some(hash.to_string()),
         );
     }
 }

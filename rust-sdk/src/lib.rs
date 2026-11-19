@@ -66,6 +66,10 @@ pub use logging::Logger;
 pub use request::Endpoint;
 pub use request::PayloadKind;
 pub use signer::Signer;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub use storage::AsyncSqliteSwapStorage;
+pub use storage::AsyncSwapStorage;
+pub use storage::AsyncSwapStorageHandle;
 pub use storage::EvmKeySource;
 pub use storage::EvmRecoveredLock;
 pub use storage::EvmRehashRecord;
@@ -75,6 +79,7 @@ pub use storage::InMemoryWalletStorage;
 pub use storage::SqliteSwapStorage;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use storage::SqliteWalletStorage;
+pub use storage::StorageFuture;
 pub use storage::StoredSwap;
 pub use storage::SwapMetadata;
 pub use storage::SwapStorage;

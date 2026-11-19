@@ -172,7 +172,11 @@ impl Client {
     /// nor reaches the caller. That hash is the client's own for a Lightning input, and
     /// for a payout the payment hash of the stored invoice. This SDK checks an invoice
     /// before storing it, but one an older SDK stored may be unchecked.
-    pub(super) fn check_swap_snapshot(&self, id: &str, fresh: &GetSwapResponse) -> Result<()> {
+    pub(super) async fn check_swap_snapshot(
+        &self,
+        id: &str,
+        fresh: &GetSwapResponse,
+    ) -> Result<()> {
         // A snapshot relabelled as another swap would be checked against the wrong local
         // state, or against none. The server spells the UUID in lower case whatever the
         // request's case, and the client stores no other spelling. The store matches ids
@@ -184,11 +188,11 @@ impl Client {
                 fresh.id()
             )));
         }
-        let Some(stored) = self.get_stored_swap(&id)? else {
+        let Some(stored) = self.get_stored_swap_async(&id).await? else {
             // An index-only entry, from an older database or a store without records after
             // a restart, gets the invoice checks recovery gives a swap: there is no stored
             // invoice to compare with, but the key index gives the client's own hash.
-            let Some(index) = self.storage.get_swap_key_index(&id)? else {
+            let Some(index) = self.storage.get_swap_key_index(&id).await? else {
                 return Ok(());
             };
             return match fresh {

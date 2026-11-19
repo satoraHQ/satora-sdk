@@ -318,7 +318,14 @@ async fn terminal_swaps_retire_and_free_capacity() {
     )
     .unwrap();
     let second = stored.response.id().to_string();
-    tracker.0.client.storage.store_swap(stored).unwrap();
+    tracker
+        .0
+        .client
+        .storage
+        .synchronous()
+        .unwrap()
+        .store_swap(stored)
+        .unwrap();
     track(&tracker, &second).await;
     let restarted = SwapTracker::new(
         tracker.0.client.clone(),
@@ -353,7 +360,14 @@ fn set_stored_status(tracker: &SwapTracker, id: &str, status: crate::types::Swap
         panic!("expected a Lightning to Arkade swap");
     };
     response.status = status;
-    tracker.0.client.storage.store_swap(stored).unwrap();
+    tracker
+        .0
+        .client
+        .storage
+        .synchronous()
+        .unwrap()
+        .store_swap(stored)
+        .unwrap();
 }
 fn recommended(actions: &SwapActions) -> ActionKind {
     actions.recommended().unwrap().kind.clone()
@@ -1219,7 +1233,14 @@ async fn panicking_reconcile_does_not_abort_siblings() {
     )
     .unwrap();
     let second = stored.response.id().to_string();
-    tracker.0.client.storage.store_swap(stored).unwrap();
+    tracker
+        .0
+        .client
+        .storage
+        .synchronous()
+        .unwrap()
+        .store_swap(stored)
+        .unwrap();
     track(&tracker, &id).await;
     track(&tracker, &second).await;
     *reader.0.lock().unwrap() = (HtlcState::Confirmed, HtlcState::Confirmed, 50);
@@ -1345,7 +1366,12 @@ async fn swaps_stored_without_a_journal_are_adopted_after_restore() {
             panic!("expected a Lightning to Arkade swap");
         };
         response.status = status;
-        client.storage.store_swap(stored).unwrap();
+        client
+            .storage
+            .synchronous()
+            .unwrap()
+            .store_swap(stored)
+            .unwrap();
     };
     // A settled stored status is skipped, as in the TypeScript client.
     set_status(crate::types::SwapStatus::Expired);

@@ -249,7 +249,8 @@ impl StoredSwap {
         Ok(record)
     }
 
-    pub(super) fn validate(&self) -> Result<()> {
+    /// Check the record version and identity before using a persisted record.
+    pub fn validate(&self) -> Result<()> {
         if self.version != 1
             || self.key_index >= super::KEY_INDEX_LIMIT
             || self.response.id().is_empty()
@@ -259,7 +260,16 @@ impl StoredSwap {
         Ok(())
     }
 
-    pub(super) fn merge(&mut self, newer: Self) -> Result<()> {
+    /// Merge execution metadata without replacing the snapshot.
+    pub fn merge_metadata(&mut self, metadata: SwapMetadata) -> Result<()> {
+        let timestamp = now()?;
+        self.metadata.merge(metadata);
+        self.updated_at = self.updated_at.max(timestamp);
+        Ok(())
+    }
+
+    /// Replace the snapshot while retaining the original identity, index, and creation data.
+    pub fn merge(&mut self, newer: Self) -> Result<()> {
         newer.validate()?;
         if self.key_index != newer.key_index
             || self.response.id() != newer.response.id()

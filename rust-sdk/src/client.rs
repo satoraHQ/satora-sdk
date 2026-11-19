@@ -20,6 +20,8 @@ use crate::logging::SdkLogger;
 use crate::request::Endpoint;
 use crate::request::PayloadKind;
 use crate::signer::Signer;
+use crate::storage::AsyncSwapStorageHandle;
+use crate::storage::ClientStorage;
 use crate::storage::InMemorySwapStorage;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use crate::storage::SqliteWalletStorage;
@@ -157,7 +159,7 @@ pub struct Client {
     /// don't set it leave this `None`, and `create_swap` returns
     /// [`Error::InvalidSigner`].
     pub(crate) signer: Option<Signer>,
-    pub(crate) storage: Arc<dyn SwapStorage>,
+    pub(crate) storage: ClientStorage,
     /// Records for swaps whose store keeps only key indices.
     pub(crate) process_records: Arc<InMemorySwapStorage>,
     /// Optional referral code attached to every swap this client creates.
@@ -227,7 +229,7 @@ impl Client {
             http: default_http(),
             base_url,
             signer: None,
-            storage: Arc::new(InMemorySwapStorage::new()),
+            storage: ClientStorage::Sync(InMemorySwapStorage::shared()),
             process_records: Arc::default(),
             referral_code: None,
             #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
@@ -1031,7 +1033,7 @@ impl Client {
     /// store unchanged when a response is refused.
     pub async fn get_swap_details(&self, swap_id: &str) -> Result<GetSwapResponse> {
         let response = self.fetch_swap_response(swap_id).await?;
-        self.check_swap_snapshot(swap_id, &response)?;
+        self.check_swap_snapshot(swap_id, &response).await?;
         Ok(response)
     }
 
@@ -1289,6 +1291,7 @@ pub struct ClientBuilder {
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     wallet_storage_path: Option<PathBuf>,
     storage: Option<Arc<dyn SwapStorage>>,
+    async_storage: Option<AsyncSwapStorageHandle>,
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     storage_path: Option<PathBuf>,
     http: Option<reqwest::Client>,
@@ -1345,6 +1348,19 @@ impl ClientBuilder {
     /// Mutually exclusive with `Self::storage_path`.
     pub fn storage(mut self, storage: Arc<dyn SwapStorage>) -> Self {
         self.storage = Some(storage);
+        self
+    }
+
+    /// Use asynchronous persistence for complete swap records. Mutually
+    /// exclusive with [Self::storage] and the SQLite swap storage path.
+    ///
+    /// Supports direct Lightning/EVM creation, refresh, recovery, and async
+    /// record APIs. The EVM operations that accept a wallet support async
+    /// storage for funding, claim, and refund. Tracker, Arkade, bridge
+    /// execution, and gasless EVM deposit funding still need a sync store.
+    /// On WASM the client and builder are local to the JS thread.
+    pub fn async_storage(mut self, storage: AsyncSwapStorageHandle) -> Self {
+        self.async_storage = Some(storage);
         self
     }
 
@@ -1435,10 +1451,15 @@ impl ClientBuilder {
                 "ClientBuilder: an xprv is never persisted; remove wallet_storage".to_string(),
             ));
         }
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        if self.storage.is_some() && self.storage_path.is_some() {
+        if self.async_storage.is_some() && self.storage.is_some() {
             return Err(Error::Storage(
-                "storage and storage_path are mutually exclusive".into(),
+                "async_storage and storage are mutually exclusive".into(),
+            ));
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        if (self.storage.is_some() || self.async_storage.is_some()) && self.storage_path.is_some() {
+            return Err(Error::Storage(
+                "custom storage and storage_path are mutually exclusive".into(),
             ));
         }
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -1520,7 +1541,10 @@ impl ClientBuilder {
             http,
             base_url,
             signer: Some(signer),
-            storage,
+            storage: match self.async_storage {
+                Some(store) => ClientStorage::Async(store),
+                None => ClientStorage::Sync(storage),
+            },
             process_records: Arc::default(),
             referral_code: self.referral_code,
             #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]

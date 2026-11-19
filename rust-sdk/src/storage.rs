@@ -17,10 +17,19 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+mod async_sqlite;
+mod asynchronous;
 mod record;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod sqlite;
 mod wallet;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub use async_sqlite::AsyncSqliteSwapStorage;
+pub use asynchronous::AsyncSwapStorage;
+pub use asynchronous::AsyncSwapStorageHandle;
+pub(crate) use asynchronous::ClientStorage;
+pub use asynchronous::StorageFuture;
 pub use record::BridgeOperation;
 pub use record::CreatedAmounts;
 pub use record::EvmKeySource;
@@ -44,9 +53,7 @@ const KEY_INDEX_LIMIT: u32 = 1 << 31;
 /// monotonically-increasing key indices.
 ///
 /// Implementations must be safe to call from multiple async tasks
-/// concurrently (`Send + Sync`). The trait is synchronous on purpose —
-/// callers with async persistence can wrap their store in a blocking
-/// adapter rather than forcing every consumer to be async-aware.
+/// concurrently (`Send + Sync`). Use [AsyncSwapStorage] for backends that need to await I/O.
 pub trait SwapStorage: Send + Sync {
     /// Atomically allocate the next `key_index` for a new swap. The
     /// returned value is unique within this storage instance and
@@ -229,10 +236,7 @@ impl SwapStorage for InMemorySwapStorage {
             .records
             .get_mut(swap_id)
             .ok_or_else(|| Error::Storage("swap record not found".into()))?;
-        let now = record::now()?;
-        record.metadata.merge(metadata);
-        record.updated_at = now.max(record.updated_at);
-        Ok(())
+        record.merge_metadata(metadata)
     }
 
     fn delete_swap(&self, swap_id: &str) -> Result<()> {

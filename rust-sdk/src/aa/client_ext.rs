@@ -359,7 +359,7 @@ impl Client {
                     .to_string(),
             )
         })?;
-        let key_index = self.storage.get_swap_key_index(swap_id)?.ok_or_else(|| {
+        let key_index = self.storage.synchronous()?.get_swap_key_index(swap_id)?.ok_or_else(|| {
             Error::InvalidSwap(format!(
                 "no key_index in storage for swap `{swap_id}` — has create_swap been called on this Client?",
             ))

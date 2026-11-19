@@ -141,7 +141,8 @@ impl Client {
     pub async fn attach_evm_funding_transaction(&self, id: &str, hash: B256) -> Result<()> {
         let _guard = self.evm_execution.lock().await;
         let metadata = self
-            .get_stored_swap(id)?
+            .get_stored_swap_async(id)
+            .await?
             .ok_or_else(|| invalid("swap record missing"))?
             .metadata;
         // Until its journal is funded or expired the relay may still fund the swap with
@@ -157,20 +158,22 @@ impl Client {
         {
             return Err(invalid("no unresolved funding submission to reconcile"));
         }
-        self.update_swap_metadata(
+        self.update_swap_metadata_async(
             id,
             SwapMetadata {
                 evm_fund_txid: Some(hash.to_string()),
                 ..Default::default()
             },
         )
+        .await
     }
     /// Attach the original refund hash after a lost response, then call the
     /// refund method again to verify the receipt without rebroadcasting.
     pub async fn attach_evm_refund_transaction(&self, id: &str, hash: B256) -> Result<()> {
         let _guard = self.evm_execution.lock().await;
         let metadata = self
-            .get_stored_swap(id)?
+            .get_stored_swap_async(id)
+            .await?
             .ok_or_else(|| invalid("swap record missing"))?
             .metadata;
         if hash.is_zero()
@@ -179,13 +182,14 @@ impl Client {
         {
             return Err(invalid("no unresolved refund submission to reconcile"));
         }
-        self.update_swap_metadata(
+        self.update_swap_metadata_async(
             id,
             SwapMetadata {
                 evm_refund_txid: Some(hash.to_string()),
                 ..Default::default()
             },
         )
+        .await
     }
 
     /// Reconcile the original stranded-token transfer after a lost response.
