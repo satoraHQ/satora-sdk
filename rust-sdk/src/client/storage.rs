@@ -9,6 +9,17 @@ use crate::storage::SwapStorage;
 use crate::types::GetSwapResponse;
 
 impl Client {
+    /// Keep async ingestion on one client and its clones ordered. Creation
+    /// holds this before its request reaches the server so recovery cannot
+    /// mistake the gap before its first commit for missing funding history.
+    pub(super) async fn lock_swap_ingestion(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        if self.storage.is_async() {
+            Some(self.swap_ingestion.lock().await)
+        } else {
+            None
+        }
+    }
+
     /// Read a complete local snapshot without making a network request. An
     /// index-only store keeps no records, so the process-local copy is consulted.
     pub fn get_stored_swap(&self, id: &str) -> Result<Option<StoredSwap>> {
@@ -108,6 +119,7 @@ impl Client {
     /// Also upgrades index-only entries from older SDK databases. A response
     /// [`Self::get_swap_details`] refuses leaves the store unchanged.
     pub async fn refresh_swap(&self, id: &str) -> Result<GetSwapResponse> {
+        let _ingestion = self.lock_swap_ingestion().await;
         let index = self
             .storage
             .get_swap_key_index(id)

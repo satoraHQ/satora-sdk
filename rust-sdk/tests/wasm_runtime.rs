@@ -5,6 +5,9 @@ use lendaswap_sdk::AsyncSwapStorage;
 use lendaswap_sdk::Client;
 use lendaswap_sdk::Error;
 use lendaswap_sdk::InMemorySwapStorage;
+use lendaswap_sdk::LogLevel;
+use lendaswap_sdk::LogRecord;
+use lendaswap_sdk::Logger;
 use lendaswap_sdk::Signer;
 use lendaswap_sdk::StorageFuture;
 use lendaswap_sdk::StoredSwap;
@@ -21,7 +24,9 @@ use lendaswap_sdk::types::TokenId;
 use serde_json::Value;
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Notify;
 use wasm_bindgen_test::wasm_bindgen_test;
 
 const MNEMONIC: &str =
@@ -33,7 +38,22 @@ struct YieldingStore {
     fail_next_metadata: Cell<bool>,
     fail_next_funding_hash: Cell<bool>,
     pause_after_commit: Cell<bool>,
-    committed: tokio::sync::Notify,
+    committed: Notify,
+    pause_before_store: Cell<bool>,
+    store_in_progress: Cell<bool>,
+    store_entered: Notify,
+    finish_store: Notify,
+}
+
+#[derive(Default)]
+struct RecoveryLogger(Notify);
+
+impl Logger for RecoveryLogger {
+    fn log(&self, record: &LogRecord) {
+        if record.event.as_deref() == Some("client.recover.response") {
+            self.0.notify_one();
+        }
+    }
 }
 
 impl YieldingStore {
@@ -58,10 +78,24 @@ impl AsyncSwapStorage for YieldingStore {
     }
 
     fn store_swap(&self, record: StoredSwap) -> StorageFuture<'_, ()> {
-        self.operation(move || self.memory.store_swap(record))
+        Box::pin(async move {
+            TimeoutFuture::new(0).await;
+            let pause = self.pause_before_store.replace(false);
+            if pause {
+                self.store_in_progress.set(true);
+                self.store_entered.notify_one();
+                self.finish_store.notified().await;
+                self.store_in_progress.set(false);
+            }
+            self.memory.store_swap(record)
+        })
     }
 
     fn get_swap<'a>(&'a self, id: &'a str) -> StorageFuture<'a, Option<StoredSwap>> {
+        assert!(
+            !self.store_in_progress.get(),
+            "recovery read before creation committed"
+        );
         self.operation(move || self.memory.get_swap(id))
     }
 
@@ -100,10 +134,13 @@ async fn lightning_evm_round_trip() {
     let base_url = option_env!("SATORA_WASM_TEST_URL")
         .expect("run python3 tests/run_wasm.py to start the fixture API");
     let store = Rc::new(YieldingStore::default());
+    let recovery_logger = Arc::new(RecoveryLogger::default());
     let client = Client::builder()
         .base_url(base_url)
         .mnemonic(MNEMONIC)
         .async_storage(store.clone())
+        .logger(recovery_logger.clone())
+        .log_level(LogLevel::Debug)
         .build()
         .unwrap();
     assert_ne!(Signer::generate(12).unwrap().mnemonic(), Some(MNEMONIC));
@@ -151,16 +188,28 @@ async fn lightning_evm_round_trip() {
             .await,
         Err(Error::InvalidSwap(_))
     ));
-    let sell = client
-        .create_swap_request(sell_request, SwapOptions::default())
-        .await
-        .unwrap();
+    store.pause_before_store.set(true);
+    let recovery_client = client.clone();
+    let recover_during_creation = async {
+        store.store_entered.notified().await;
+        let (recovered, ()) = tokio::join!(recovery_client.recover_swaps(None), async {
+            recovery_logger.0.notified().await;
+            store.finish_store.notify_one();
+        });
+        assert_eq!(recovered.unwrap().swaps.len(), 2);
+    };
+    let (sell, ()) = tokio::join!(
+        client.create_swap_request(sell_request, SwapOptions::default()),
+        recover_during_creation
+    );
+    let sell = sell.unwrap();
     let stored = client
         .get_stored_swap_async(&sell.id)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(stored.key_index, 1);
+    assert_eq!(stored.metadata.evm_fund_started, None);
     assert!(matches!(
         stored.response,
         GetSwapResponse::EvmToLightning(_)

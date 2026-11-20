@@ -406,6 +406,7 @@ impl Client {
         let log = self
             .log
             .child("create/retry", "create.retry_on_hash_collision");
+        let _ingestion = self.lock_swap_ingestion().await;
         for attempt in 1..=MAX_KEY_INDEX_GRIND_ATTEMPTS {
             let index = self.storage.next_key_index().await?;
             let result = async {

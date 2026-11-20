@@ -160,6 +160,7 @@ pub struct Client {
     /// [`Error::InvalidSigner`].
     pub(crate) signer: Option<Signer>,
     pub(crate) storage: ClientStorage,
+    swap_ingestion: Arc<tokio::sync::Mutex<()>>,
     /// Records for swaps whose store keeps only key indices.
     pub(crate) process_records: Arc<InMemorySwapStorage>,
     /// Optional referral code attached to every swap this client creates.
@@ -230,6 +231,7 @@ impl Client {
             base_url,
             signer: None,
             storage: ClientStorage::Sync(InMemorySwapStorage::shared()),
+            swap_ingestion: Arc::default(),
             process_records: Arc::default(),
             referral_code: None,
             #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
@@ -1545,6 +1547,7 @@ impl ClientBuilder {
                 Some(store) => ClientStorage::Async(store),
                 None => ClientStorage::Sync(storage),
             },
+            swap_ingestion: Arc::default(),
             process_records: Arc::default(),
             referral_code: self.referral_code,
             #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]

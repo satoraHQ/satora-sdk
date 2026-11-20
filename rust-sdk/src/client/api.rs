@@ -175,6 +175,7 @@ impl Client {
         {
             return Err(Error::Decode("invalid recovery cursor".into()));
         }
+        let _ingestion = self.lock_swap_ingestion().await;
         // Validate the whole page before persisting anything. Invoice-owned hashes
         // cannot be compared to our preimage, only to their invoice. Check an Arkade
         // refund key too; EVM invoice swaps may belong to an externally managed depositor.
