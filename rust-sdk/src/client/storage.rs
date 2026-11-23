@@ -119,13 +119,17 @@ impl Client {
     /// Also upgrades index-only entries from older SDK databases. A response
     /// [`Self::get_swap_details`] refuses leaves the store unchanged.
     pub async fn refresh_swap(&self, id: &str) -> Result<GetSwapResponse> {
+        // Fetch before locking, as recovery does: a slow server must not stall
+        // creation and recovery on this client. Refresh needs a committed key
+        // index, so it cannot race the creation of the same swap.
+        let response = self.fetch_swap_response(id).await?;
         let _ingestion = self.lock_swap_ingestion().await;
         let index = self
             .storage
             .get_swap_key_index(id)
             .await?
             .ok_or_else(|| Error::Storage("swap key index not found".into()))?;
-        let response = self.get_swap_details(id).await?;
+        self.check_swap_snapshot(id, &response).await?;
         self.persist_server_swap(index, response.clone()).await?;
         Ok(response)
     }

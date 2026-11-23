@@ -12,8 +12,14 @@ use std::sync::Arc;
 /// A native SQLite adapter that runs database operations on Tokio's blocking
 /// pool. It opens the same wallet-scoped files as [SqliteSwapStorage].
 /// Poll its operations inside a Tokio runtime.
+///
+/// Operations run in the order they are issued, even when a caller drops one:
+/// the blocking task keeps running, and later operations wait until it ends.
 #[derive(Clone)]
-pub struct AsyncSqliteSwapStorage(Arc<SqliteSwapStorage>);
+pub struct AsyncSqliteSwapStorage {
+    storage: Arc<SqliteSwapStorage>,
+    order: Arc<tokio::sync::Mutex<()>>,
+}
 
 impl AsyncSqliteSwapStorage {
     pub async fn open(path: impl Into<PathBuf>, wallet_id: impl Into<String>) -> Result<Self> {
@@ -26,14 +32,27 @@ impl AsyncSqliteSwapStorage {
         &self,
         op: impl FnOnce(&SqliteSwapStorage) -> Result<T> + Send + 'static,
     ) -> StorageFuture<'static, T> {
-        let storage = self.0.clone();
-        Box::pin(blocking(move || op(&storage)))
+        let storage = self.storage.clone();
+        let order = self.order.clone();
+        Box::pin(async move {
+            // The guard moves into the blocking task, so a cancelled write still
+            // holds back later ones until it has committed or failed.
+            let guard = order.lock_owned().await;
+            blocking(move || {
+                let _order = guard;
+                op(&storage)
+            })
+            .await
+        })
     }
 }
 
 impl From<SqliteSwapStorage> for AsyncSqliteSwapStorage {
     fn from(storage: SqliteSwapStorage) -> Self {
-        Self(Arc::new(storage))
+        Self {
+            storage: Arc::new(storage),
+            order: Arc::new(tokio::sync::Mutex::new(())),
+        }
     }
 }
 
