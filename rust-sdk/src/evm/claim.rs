@@ -14,6 +14,13 @@ use reqwest::Method;
 use serde_json::json;
 use std::time::Duration;
 
+/// A check run under the claim lock. Native claim futures may move between
+/// threads, so it must be `Sync`; WASM clients hold local JS-backed storage.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) type ClaimPrecondition<'a> = &'a (dyn Fn() -> Result<()> + Sync);
+#[cfg(target_family = "wasm")]
+pub(crate) type ClaimPrecondition<'a> = &'a dyn Fn() -> Result<()>;
+
 sol! {
     struct Call { address target; uint256 value; bytes callData; }
     interface ClaimCoordinator {
@@ -234,7 +241,7 @@ impl Client {
         options: EvmClaimOptions,
         calls: Vec<crate::types::DexCall>,
         max_native_fee: U256,
-        precondition: &(dyn Fn() -> Result<()> + Sync),
+        precondition: ClaimPrecondition<'_>,
     ) -> Result<EvmReceipt> {
         crate::runtime::timeout(options.timeout, async {
             let _execution = self.evm_execution.lock().await;
@@ -489,7 +496,7 @@ impl Client {
         calls: Vec<crate::types::DexCall>,
         config: &crate::aa::UserOpConfig,
         max_native_fee: U256,
-        precondition: &(dyn Fn() -> Result<()> + Sync),
+        precondition: ClaimPrecondition<'_>,
     ) -> Result<crate::aa::orchestrate::FundSwapReceipt> {
         crate::runtime::timeout(options.timeout, async {
             let _execution = self.evm_execution.lock().await;
