@@ -162,6 +162,34 @@ describe("multi-recipient Bitcoin claim primitive", () => {
     expect(payout.recipients[0].amountSats).toBe("30000");
     expect(payout.feeSats).toBe("500");
   });
+  it("settles for the fee the surplus allows when it meets the minimum", () => {
+    const settled = buildOnchainClaimTransaction({
+      ...params,
+      feeRateSatPerVb: 100,
+      minimumFeeRateSatPerVb: 1,
+    });
+    expect(settled.fee).toBe(2000n);
+    expect([0, 1].map((i) => decode(settled).getOutput(i).amount)).toEqual([
+      30000n,
+      68000n,
+    ]);
+    // With no surplus the committed fee is all there is.
+    const committed = buildOnchainClaimTransaction({
+      ...params,
+      htlcAmount: 98500n,
+      feeRateSatPerVb: 100,
+      minimumFeeRateSatPerVb: 1,
+    });
+    expect(committed.fee).toBe(500n);
+    // Below the minimum it still refuses.
+    expect(() =>
+      buildOnchainClaimTransaction({
+        ...params,
+        feeRateSatPerVb: 100,
+        minimumFeeRateSatPerVb: 50,
+      }),
+    ).toThrow("Surplus cannot cover");
+  });
   it("raises the committed fee out of surplus to meet the fee rate", () => {
     const committed = buildOnchainClaimTransaction(params);
     const result = buildOnchainClaimTransaction({
@@ -303,12 +331,16 @@ describe("multi-recipient Bitcoin claim primitive", () => {
   });
 });
 
-async function payoutClaimClient(targetAddress: string | undefined = address) {
+async function payoutClaimClient(
+  targetAddress: string | undefined = address,
+  electrumWsUrl?: string,
+) {
   const storage = new InMemorySwapStorage();
-  const client = await Client.builder()
+  const builder = Client.builder()
     .withSwapStorage(storage)
-    .withEsploraUrl("https://example.invalid")
-    .build();
+    .withEsploraUrl("https://example.invalid");
+  if (electrumWsUrl) builder.withElectrumWsUrl(electrumWsUrl);
+  const client = await builder.build();
   const response = {
     direction: "evm_to_bitcoin",
     btc_htlc_address: buildOnchainClaimTransaction(params).htlcAddress,
@@ -351,17 +383,99 @@ it("Client.claim preserves stored recipients after a response refresh", async ()
   expect(tx.outputsLength).toBe(2);
 });
 
-it("Client.claim rejects a payout claim the surplus cannot price without broadcasting", async () => {
+const broadcastFee = (txHex: string) => {
+  const tx = btc.Transaction.fromRaw(hex.decode(txHex));
+  const outputs = [0, 1].map((i) => tx.getOutput(i).amount ?? 0n);
+  return { tx, outputs, fee: 100000n - outputs[0] - outputs[1] };
+};
+
+it.each([
+  ["the explorer's when mempools purge", 0.1, 3],
+  ["Electrum's when it is higher", 4, 1],
+])("Client.claim floors at the higher relay minimum, here %s", async (_, fromElectrum, fromExplorer) => {
+  const { client, record } = await payoutClaimClient(
+    address,
+    "wss://electrum.invalid",
+  );
+  vi.spyOn(electrum, "electrumFetchTransactionOutputs").mockResolvedValue({
+    vout: [{ value: 100000 }],
+  });
+  const electrumRelay = vi
+    .spyOn(electrum, "electrumRelayFeeRate")
+    .mockResolvedValue(fromElectrum);
+  const explorerRelay = vi
+    .mocked(esplora.fetchMinimumRelayFeeRate)
+    .mockResolvedValue(fromExplorer);
+  vi.spyOn(esplora, "fetchFeeRateEstimate").mockResolvedValue(0.5);
+  const broadcast = vi
+    .spyOn(electrum, "electrumBroadcastTransaction")
+    .mockResolvedValue("txid");
+  expect((await client.claim(record.swapId)).success).toBe(true);
+  expect(electrumRelay).toHaveBeenCalledOnce();
+  expect(explorerRelay).toHaveBeenCalledOnce();
+  const { tx, fee } = broadcastFee(broadcast.mock.calls[0][1]);
+  expect(fee).toBe(BigInt(tx.vsize * Math.max(fromElectrum, fromExplorer)));
+});
+
+it("Client.claim falls back to the explorer relay floor when Electrum fails", async () => {
+  const { client, record } = await payoutClaimClient(
+    address,
+    "wss://electrum.invalid",
+  );
+  vi.spyOn(electrum, "electrumFetchTransactionOutputs").mockResolvedValue({
+    vout: [{ value: 100000 }],
+  });
+  vi.spyOn(electrum, "electrumRelayFeeRate").mockRejectedValue(
+    new Error("down"),
+  );
+  const explorerRelay = vi.mocked(esplora.fetchMinimumRelayFeeRate);
+  explorerRelay.mockClear();
+  vi.spyOn(esplora, "fetchFeeRateEstimate").mockResolvedValue(2);
+  vi.spyOn(electrum, "electrumBroadcastTransaction").mockResolvedValue("txid");
+  expect((await client.claim(record.swapId)).success).toBe(true);
+  expect(explorerRelay).toHaveBeenCalledOnce();
+});
+
+it("Client.claim settles an automatic payout claim for the fee the surplus allows", async () => {
   const { client, record, storage } = await payoutClaimClient();
-  // 1,500 sats of surplus cannot pay a two-output claim at 50 sat/vB.
+  // 2,000 sats of surplus cannot pay a two-output claim at 50 sat/vB, but
+  // they clear the 1 sat/vB relay minimum, so all of them go to the fee.
   vi.spyOn(esplora, "fetchFeeRateEstimate").mockResolvedValue(50);
+  const broadcast = vi
+    .spyOn(esplora, "broadcastTransactionWithRetry")
+    .mockResolvedValue("txid");
+  expect((await client.claim(record.swapId)).success).toBe(true);
+  const { outputs, fee } = broadcastFee(broadcast.mock.calls[0][1]);
+  expect(fee).toBe(2000n);
+  expect(outputs).toEqual([30000n, 68000n]);
+  expect((await storage.get(record.swapId))?.bitcoinPayout).toEqual(payout);
+});
+
+it("Client.claim refuses an automatic payout claim the surplus cannot lift to the relay minimum", async () => {
+  const { client, record } = await payoutClaimClient();
+  vi.mocked(esplora.fetchMinimumRelayFeeRate).mockResolvedValue(50);
+  vi.spyOn(esplora, "fetchFeeRateEstimate").mockResolvedValue(2);
+  const broadcast = vi
+    .spyOn(esplora, "broadcastTransactionWithRetry")
+    .mockResolvedValue("txid");
+  const result = await client.claim(record.swapId);
+  expect(result.success).toBe(false);
+  expect(result.message).toContain("Surplus cannot cover");
+  expect(broadcast).not.toHaveBeenCalled();
+});
+
+it("Client.claim rejects a payout claim at a caller's rate the surplus cannot price without broadcasting", async () => {
+  const { client, record, storage } = await payoutClaimClient();
+  // 2,000 sats of surplus cannot pay a two-output claim at 50 sat/vB, and a
+  // caller's rate is never lowered.
+  vi.spyOn(esplora, "fetchFeeRateEstimate").mockResolvedValue(2);
   const esploraBroadcast = vi
     .spyOn(esplora, "broadcastTransactionWithRetry")
     .mockResolvedValue("txid");
   const electrumBroadcast = vi
     .spyOn(electrum, "electrumBroadcastTransaction")
     .mockResolvedValue("txid");
-  const result = await client.claim(record.swapId);
+  const result = await client.claim(record.swapId, { feeRateSatPerVb: 50 });
   expect(result.success).toBe(false);
   expect(result.message).toContain("Surplus cannot cover");
   expect(result.txHash).toBeUndefined();

@@ -97,6 +97,7 @@ import {
   electrumBroadcastTransaction,
   electrumFetchTransactionOutputs,
   electrumFindOutputByAddress,
+  electrumRelayFeeRate,
   electrumWaitForOutputByAddress,
 } from "./electrum-ws.js";
 import {
@@ -4468,6 +4469,39 @@ export class Client {
   }
 
   /**
+   * The Bitcoin relay minimum in sat/vB: the higher of the configured
+   * Electrum server's (our Fulcrum on mainnet) and the explorers'. Electrum
+   * reports the node's fixed `minrelaytxfee`; the explorers' `minimumFee`
+   * also rises when full mempools purge, so neither alone is enough. Either
+   * stands in when the other fails; undefined when neither answers.
+   */
+  async #minimumRelayFeeRate(
+    esploraUrls: EsploraUrls,
+    network: BitcoinNetwork,
+  ): Promise<number | undefined> {
+    const electrum = this.#getElectrumWs(network);
+    const [fromElectrum, fromExplorer] = await Promise.all([
+      electrum
+        ? electrumRelayFeeRate(electrum).catch((error: unknown) => {
+            this.#logger.warn({
+              event: "client.electrum.relayFeeFailed",
+              message: "Electrum relay fee lookup failed, using Esplora only",
+              data: {
+                error: error instanceof Error ? error.message : String(error),
+              },
+            });
+            return undefined;
+          })
+        : undefined,
+      fetchMinimumRelayFeeRate(esploraUrls),
+    ]);
+    const rates = [fromElectrum, fromExplorer].filter(
+      (rate): rate is number => rate !== undefined,
+    );
+    return rates.length > 0 ? Math.max(...rates) : undefined;
+  }
+
+  /**
    * Broadcast a Bitcoin transaction, preferring the configured Electrum
    * server and falling back to Esplora (with its transient-error retry
    * loop). Re-broadcasting the same tx to both backends is harmless — the
@@ -5024,8 +5058,11 @@ export class Client {
     // can refund, so it pays for a two-block confirmation. A recipient payout
     // treats its committed fee as a minimum and raises it out of surplus to
     // meet this rate (or the caller's, which must be above zero), so calling
-    // claim again bumps the fee. It refuses before broadcast if the surplus or
-    // the payout fee cap cannot cover the rate; recipients are never reduced.
+    // claim again bumps the fee. Without a caller's rate it settles for the
+    // most the surplus and fee cap allow while that meets the relay minimum,
+    // since creation only checked the committed fee against that minimum.
+    // Otherwise it refuses before broadcast; recipients are never reduced.
+    let minimumFeeRateSatPerVb: number | undefined;
     let feeRateSatPerVb =
       options?.feeRateSatPerVb ??
       Math.max(2, (await fetchFeeRateEstimate(esploraUrls, 2)) ?? 0);
@@ -5048,7 +5085,7 @@ export class Client {
         options?.minimumRelayFeeRateSatPerVb ??
         (network === "regtest"
           ? 0
-          : await fetchMinimumRelayFeeRate(esploraUrls));
+          : await this.#minimumRelayFeeRate(esploraUrls, network));
       if (
         relayFloor === undefined ||
         !Number.isFinite(relayFloor) ||
@@ -5060,6 +5097,8 @@ export class Client {
             "Could not verify Bitcoin relay policy. Retry when the explorer is available or supply minimumRelayFeeRateSatPerVb.",
         };
       feeRateSatPerVb = Math.max(feeRateSatPerVb, relayFloor);
+      if (requested === undefined)
+        minimumFeeRateSatPerVb = Math.max(relayFloor, Number.MIN_VALUE);
       try {
         assertPaymentClaimWindow(
           network,
@@ -5089,6 +5128,7 @@ export class Client {
         // Unused when a payout is stored; checked above otherwise.
         destinationAddress: destinationAddress ?? "",
         feeRateSatPerVb,
+        minimumFeeRateSatPerVb,
         network,
         btcHtlcScriptVersion,
       });
@@ -8664,7 +8704,9 @@ export class Client {
           const urls = this.#config.esploraUrl ?? DEFAULT_ESPLORA_URLS[network];
           const relayFloor =
             options.minimumRelayFeeRateSatPerVb ??
-            (network === "regtest" ? 0 : await fetchMinimumRelayFeeRate(urls));
+            (network === "regtest"
+              ? 0
+              : await this.#minimumRelayFeeRate(urls, network));
           if (
             relayFloor === undefined ||
             !Number.isFinite(relayFloor) ||

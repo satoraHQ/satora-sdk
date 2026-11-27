@@ -53,6 +53,12 @@ export interface OnchainClaimParams {
   destinationAddress: string;
   /** Fee rate in satoshis per virtual byte */
   feeRateSatPerVb: number;
+  /**
+   * Payout claims only: when the surplus or the payout fee cap cannot reach
+   * `feeRateSatPerVb`, pay the most they allow instead of failing, as long as
+   * that meets this rate (the relay minimum). Unset, the claim fails.
+   */
+  minimumFeeRateSatPerVb?: number;
   /** Bitcoin network */
   network: BitcoinNetwork;
   /** Bitcoin HTLC script version. Only strict version 1 is supported. */
@@ -491,18 +497,37 @@ export function buildOnchainClaimTransaction(
       // committed amounts and the stored commitment is not changed.
       let required = BigInt(Math.ceil(tx.vsize * feeRateSatPerVb));
       if (Number(required - 1n) / tx.vsize >= feeRateSatPerVb) required -= 1n;
-      if (required > MAX_PAYOUT_FEE_SATS)
+      const surplus = htlcAmount - validated.total;
+      const affordable =
+        surplus < MAX_PAYOUT_FEE_SATS ? surplus : MAX_PAYOUT_FEE_SATS;
+      const minimum = params.minimumFeeRateSatPerVb;
+      // Without a reachable rate, settle for the most the surplus and cap
+      // allow when that still meets the caller's minimum.
+      const settle =
+        required > affordable &&
+        minimum !== undefined &&
+        Number.isFinite(minimum) &&
+        minimum > 0 &&
+        Number(affordable) / tx.vsize >= minimum;
+      if (settle) required = affordable;
+      else if (required > MAX_PAYOUT_FEE_SATS)
         throw new Error(
           `A ${feeRateSatPerVb} sat/vB claim needs ${required} sats, above the ${MAX_PAYOUT_FEE_SATS}-sat payout fee cap`,
         );
-      if (htlcAmount - validated.total < required)
+      else if (surplus < required)
         throw new Error(
           `Surplus cannot cover the ${required}-sat fee for ${feeRateSatPerVb} sat/vB without reducing recipients`,
         );
-      return buildOnchainClaimTransaction({
-        ...params,
-        bitcoinPayout: { ...payout, feeSats: required.toString() },
-      });
+      // Settling on the committed fee keeps the committed transaction.
+      if (required > fee)
+        return buildOnchainClaimTransaction({
+          ...params,
+          // The settled fee meets the minimum, which ends the recursion.
+          ...(settle
+            ? { feeRateSatPerVb: minimum, minimumFeeRateSatPerVb: undefined }
+            : {}),
+          bitcoinPayout: { ...payout, feeSats: required.toString() },
+        });
     }
   }
 

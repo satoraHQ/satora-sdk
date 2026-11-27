@@ -508,6 +508,26 @@ export async function electrumFetchTransactionOutputs(
 }
 
 /**
+ * Reads the server node's relay minimum via `blockchain.relayfee` and
+ * converts it from BTC/kvB to sat/vB (0.000001 BTC/kvB = 0.1 sat/vB).
+ * Throws on a malformed or non-positive answer so callers fall back to an
+ * explorer: zero would switch the relay check off.
+ */
+export async function electrumRelayFeeRate(
+  client: ElectrumWsClient,
+): Promise<number> {
+  const btcPerKvb = await client.request<unknown>("blockchain.relayfee", []);
+  // Round away float noise from the unit conversion (1e-6 * 1e5).
+  const satPerVb =
+    typeof btcPerKvb === "number"
+      ? Math.round(btcPerKvb * 1e5 * 1e8) / 1e8
+      : NaN;
+  if (!Number.isFinite(satPerVb) || satPerVb <= 0)
+    throw new Error("Invalid relay fee from Electrum server");
+  return satPerVb;
+}
+
+/**
  * Broadcasts a raw transaction via `blockchain.transaction.broadcast`.
  * Returns the txid; throws with the server's rejection message (kept
  * verbatim so `bad-txns-*` style errors remain classifiable as permanent).

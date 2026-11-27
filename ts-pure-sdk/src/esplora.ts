@@ -348,14 +348,18 @@ export async function broadcastTransactionWithRetry(
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
-/** Mempool-compatible explorers expose current relay policy separately from confirmation estimates. */
+/**
+ * Mempool-compatible explorers expose current relay policy separately from
+ * confirmation estimates. `/precise` keeps sub-sat/vB precision; the
+ * integer `/recommended` endpoint rounds a 0.1 sat/vB floor up to 1.
+ */
 export async function fetchMinimumRelayFeeRate(
   esploraUrls: EsploraUrls,
 ): Promise<number | undefined> {
   try {
     return await withFallback(esploraUrls, async (url) => {
       const response = await fetchWithTimeout(
-        `${url}/v1/fees/recommended`,
+        `${url}/v1/fees/precise`,
         LOOKUP_TIMEOUT_MS,
       );
       if (!response.ok) throw new Error("Relay policy unavailable");
@@ -365,7 +369,7 @@ export async function fetchMinimumRelayFeeRate(
       if (
         typeof minimumFee !== "number" ||
         !Number.isFinite(minimumFee) ||
-        minimumFee < 0
+        minimumFee <= 0
       )
         throw new Error("Invalid relay policy");
       return minimumFee;

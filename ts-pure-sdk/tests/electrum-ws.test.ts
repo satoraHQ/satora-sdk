@@ -8,6 +8,7 @@ import {
   electrumBroadcastTransaction,
   electrumFetchTransactionOutputs,
   electrumFindOutputByAddress,
+  electrumRelayFeeRate,
   electrumWaitForOutputByAddress,
 } from "../src/electrum-ws.js";
 
@@ -303,6 +304,27 @@ describe("ElectrumWsClient", () => {
     await expect(
       electrumBroadcastTransaction(client, "deadbeef"),
     ).rejects.toThrow(/bad-txns-inputs-missingorspent/);
+  });
+
+  it("converts the relay fee from BTC/kvB to sat/vB, keeping sub-sat rates", async () => {
+    await setup();
+    server.onRequest = (method) =>
+      method === "blockchain.relayfee" ? 0.000001 : null;
+    expect(await electrumRelayFeeRate(client)).toBe(0.1);
+    server.onRequest = (method) =>
+      method === "blockchain.relayfee" ? 0.00001 : null;
+    expect(await electrumRelayFeeRate(client)).toBe(1);
+  });
+
+  it("rejects a malformed or non-positive relay fee so callers fall back", async () => {
+    await setup();
+    // Strings, zero, and a rate that rounds to zero would switch the check off.
+    for (const answer of ["0.000001", 0, 1e-15, -0.000001]) {
+      server.onRequest = () => answer;
+      await expect(electrumRelayFeeRate(client)).rejects.toThrow(
+        /Invalid relay fee/,
+      );
+    }
   });
 
   it("parses raw transaction outputs", async () => {
