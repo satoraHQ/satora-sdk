@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::HashSet;
 
-/// Mempool's recommended fees, which the swap server spends at too.
+/// Mempool's precise recommended fees, which the swap server spends at too.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RecommendedFees {
@@ -12,7 +12,8 @@ struct RecommendedFees {
     minimum_fee: f64,
 }
 
-/// Bitcoin Core's default minimum relay fee rate, in sat/vB.
+/// Bitcoin Core's historical minimum relay fee rate, in sat/vB. Only a floor
+/// for explorers that do not report their relay policy.
 const MIN_RELAY_SAT_VB: f64 = 1.0;
 
 pub struct EsploraBackend {
@@ -97,14 +98,16 @@ impl EsploraBackend {
             .ok_or_else(|| invalid("Bitcoin output spend status unknown"))
     }
 
-    /// Mempool's recommended fees at the block targets the swap server reads them
-    /// for (swap/src/electrum.rs), or `None` from a server without Mempool's API,
-    /// such as blockstream.info. Mempool serves no `fee-estimates` over an Electrum
-    /// backend and has deprecated it on mempool.space, so that is only the fallback.
-    async fn recommended_fees(&self) -> Result<Option<Vec<(u16, f64)>>> {
+    /// Mempool's precise recommended fees at the block targets the swap server
+    /// reads them for (swap/src/electrum.rs) and its current relay minimum, or
+    /// `None` from a server without Mempool's API, such as blockstream.info.
+    /// `/precise` keeps sub-sat/vB rates that `/recommended` rounds up to 1.
+    /// Mempool serves no `fee-estimates` over an Electrum backend and has
+    /// deprecated it on mempool.space, so that is only the fallback.
+    async fn recommended_fees(&self) -> Result<Option<(Vec<(u16, f64)>, f64)>> {
         let response = self
             .http
-            .get(format!("{}/v1/fees/recommended", self.base_url))
+            .get(format!("{}/v1/fees/precise", self.base_url))
             .send()
             .await
             .map_err(transport)?;
@@ -117,13 +120,16 @@ impl EsploraBackend {
             .json()
             .await
             .map_err(decode)?;
-        Ok(Some(vec![
-            (1, fees.fastest_fee),
-            (3, fees.half_hour_fee),
-            (6, fees.hour_fee),
-            (25, fees.economy_fee),
-            (144, fees.minimum_fee),
-        ]))
+        Ok(Some((
+            vec![
+                (1, fees.fastest_fee),
+                (3, fees.half_hour_fee),
+                (6, fees.hour_fee),
+                (25, fees.economy_fee),
+                (144, fees.minimum_fee),
+            ],
+            fees.minimum_fee,
+        )))
     }
 
     async fn verify_network(&self) -> Result<()> {
@@ -356,15 +362,22 @@ impl BitcoinBackend for EsploraBackend {
     }
     fn fee_rate(&self, target: u16) -> ChainFuture<'_, FeeRate> {
         Box::pin(async move {
-            let estimates: Vec<(u16, f64)> = match self.recommended_fees().await? {
-                Some(estimates) => estimates,
-                None => self
-                    .client
-                    .get_fee_estimates()
-                    .await
-                    .map_err(transport)?
-                    .into_iter()
-                    .collect(),
+            // Mempool reports its relay minimum; plain Esplora estimates go below
+            // the one most nodes keep, so a spend at them would not propagate.
+            let (estimates, floor): (Vec<(u16, f64)>, f64) = match self.recommended_fees().await? {
+                Some((estimates, minimum)) if minimum.is_finite() && minimum > 0.0 => {
+                    (estimates, minimum)
+                }
+                Some((estimates, _)) => (estimates, MIN_RELAY_SAT_VB),
+                None => (
+                    self.client
+                        .get_fee_estimates()
+                        .await
+                        .map_err(transport)?
+                        .into_iter()
+                        .collect(),
+                    MIN_RELAY_SAT_VB,
+                ),
             };
             let rate = estimates
                 .iter()
@@ -373,13 +386,8 @@ impl BitcoinBackend for EsploraBackend {
                 .or_else(|| estimates.iter().min_by_key(|(blocks, _)| *blocks))
                 .map(|(_, rate)| *rate)
                 .ok_or_else(|| invalid("no Bitcoin fee estimate available"))?;
-            // Esplora estimates go below the minimum relay fee most nodes keep, so a
-            // spend at them would not propagate. Non-positive rates still fail.
-            fee_from_sat_vb(if rate > 0.0 {
-                rate.max(MIN_RELAY_SAT_VB)
-            } else {
-                rate
-            })
+            // Non-positive rates still fail.
+            fee_from_sat_vb(if rate > 0.0 { rate.max(floor) } else { rate })
         })
     }
     fn broadcast<'a>(&'a self, tx: &'a Transaction) -> ChainFuture<'a, Txid> {
@@ -571,7 +579,7 @@ mod tests {
             (203, MEMPOOL_SPACE_FEE_ESTIMATES_203),
         ] {
             let server = MockServer::start().await;
-            Mock::given(path("/v1/fees/recommended"))
+            Mock::given(path("/v1/fees/precise"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                     "fastestFee": 5, "halfHourFee": 4, "hourFee": 3, "economyFee": 2, "minimumFee": 1
                 })))
@@ -597,7 +605,7 @@ mod tests {
     async fn fee_rate_falls_back_to_fee_estimates_without_mempools_api() {
         // A map without an entry for every target, above the relay floor.
         let server = MockServer::start().await;
-        Mock::given(path("/v1/fees/recommended"))
+        Mock::given(path("/v1/fees/precise"))
             .respond_with(ResponseTemplate::new(404).set_body_string(BLOCKSTREAM_RECOMMENDED_404))
             .mount(&server)
             .await;
@@ -616,7 +624,7 @@ mod tests {
 
         // blockstream.info's estimates, mostly below the relay floor.
         let server = MockServer::start().await;
-        Mock::given(path("/v1/fees/recommended"))
+        Mock::given(path("/v1/fees/precise"))
             .respond_with(ResponseTemplate::new(404).set_body_string(BLOCKSTREAM_RECOMMENDED_404))
             .mount(&server)
             .await;
@@ -635,25 +643,45 @@ mod tests {
     #[tokio::test]
     async fn fee_rate_never_goes_below_the_minimum_relay_fee() {
         let server = MockServer::start().await;
-        Mock::given(path("/v1/fees/recommended"))
+        Mock::given(path("/v1/fees/precise"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "fastestFee": 2, "halfHourFee": 1.5, "hourFee": 0.5, "economyFee": 0.2, "minimumFee": 0.1
             })))
             .mount(&server)
             .await;
         let backend = EsploraBackend::new(&server.uri(), Network::Regtest).unwrap();
-        assert_eq!(backend.fee_rate(6).await.unwrap(), sat_vb(1));
+        // Sub-sat rates above Mempool's 0.1 sat/vB relay minimum stand.
+        assert_eq!(
+            backend.fee_rate(6).await.unwrap(),
+            FeeRate::from_sat_per_kwu(125)
+        );
         assert_eq!(
             backend.fee_rate(3).await.unwrap(),
             FeeRate::from_sat_per_kwu(375)
         );
+        assert_eq!(
+            backend.fee_rate(1008).await.unwrap(),
+            FeeRate::from_sat_per_kwu(25)
+        );
+
+        // A purging mempool raises the minimum above the slower targets.
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/fees/precise"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "fastestFee": 4, "halfHourFee": 3, "hourFee": 1.5, "economyFee": 1, "minimumFee": 2
+            })))
+            .mount(&server)
+            .await;
+        let backend = EsploraBackend::new(&server.uri(), Network::Regtest).unwrap();
+        assert_eq!(backend.fee_rate(6).await.unwrap(), sat_vb(2));
+        assert_eq!(backend.fee_rate(1).await.unwrap(), sat_vb(4));
     }
 
     #[tokio::test]
     async fn fee_rate_fails_on_any_other_recommended_fees_failure() {
         for (status, body) in [(503, "busy"), (200, "{}"), (200, "null")] {
             let server = MockServer::start().await;
-            Mock::given(path("/v1/fees/recommended"))
+            Mock::given(path("/v1/fees/precise"))
                 .respond_with(ResponseTemplate::new(status).set_body_string(body))
                 .mount(&server)
                 .await;

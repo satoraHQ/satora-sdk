@@ -195,12 +195,14 @@ impl BitcoinBackend for ElectrumBackend {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 // Electrum returns BTC/kB; 1 BTC/kB = 100000 sat/vB.
-                super::esplora::fee_from_sat_vb(
-                    client
-                        .estimate_fee(usize::from(target.max(1)))
-                        .map_err(transport)?
-                        * 100_000.0,
-                )
+                let estimate = client
+                    .estimate_fee(usize::from(target.max(1)))
+                    .map_err(transport)?
+                    * 100_000.0;
+                // Never below the node's own relay minimum, which may be under
+                // 1 sat/vB. Without it the estimate stands as before.
+                let floor = client.relay_fee().ok().map(|rate| rate * 100_000.0);
+                super::esplora::fee_from_sat_vb(floored_rate(estimate, floor))
             })
             .await
             .map_err(transport)?
@@ -220,5 +222,30 @@ impl BitcoinBackend for ElectrumBackend {
             .await
             .map_err(transport)?
         })
+    }
+}
+
+/// `estimate` in sat/vB, raised to the relay minimum `floor` when the server
+/// reports one. Electrum's -1 (no estimate) stays as it is, so it still fails
+/// instead of paying the least the node relays.
+fn floored_rate(estimate: f64, floor: Option<f64>) -> f64 {
+    match floor.filter(|floor| floor.is_finite() && *floor > 0.0) {
+        Some(floor) if estimate > 0.0 => estimate.max(floor),
+        _ => estimate,
+    }
+}
+
+#[cfg(test)]
+mod fee_tests {
+    use super::floored_rate;
+
+    #[test]
+    fn estimates_floor_at_the_servers_relay_minimum() {
+        assert_eq!(floored_rate(0.5, Some(0.1)), 0.5);
+        assert_eq!(floored_rate(0.05, Some(0.1)), 0.1);
+        assert_eq!(floored_rate(-100_000.0, Some(0.1)), -100_000.0);
+        assert!(floored_rate(f64::NAN, Some(0.1)).is_nan());
+        assert_eq!(floored_rate(0.05, None), 0.05);
+        assert_eq!(floored_rate(-100_000.0, None), -100_000.0);
     }
 }

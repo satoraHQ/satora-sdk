@@ -1178,6 +1178,8 @@ async fn electrum_reads_actual_funding_outputs_and_converts_btc_per_kb_fees() {
                 json!(bitcoin::consensus::encode::serialize_hex(&tx))
             }
             "blockchain.estimatefee" => json!(0.00002),
+            // 0.1 sat/vB, the relay minimum below the 2 sat/vB estimate.
+            "blockchain.relayfee" => json!(0.000001),
             method => panic!("unexpected method {method}"),
         }))
     });
