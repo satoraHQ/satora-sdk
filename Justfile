@@ -115,6 +115,22 @@ test: test-rust
 test-rust:
     cd rust-sdk && cargo test
 
+# Run the rust-sdk WASM regression tests in Node (async storage ordering, EVM
+# funding journal). Needs the wasm32 target and a wasm-bindgen-test-runner
+# matching the wasm-bindgen version in rust-sdk/Cargo.lock.
+test-rust-wasm:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd rust-sdk
+    want=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+    have=$(wasm-bindgen-test-runner --version 2>/dev/null | awk '{print $2}' || true)
+    if [ "$have" != "$want" ]; then
+        echo "wasm-bindgen-test-runner ${have:-missing}, need $want: cargo install wasm-bindgen-cli --version $want --locked"
+        exit 1
+    fi
+    rustup target add wasm32-unknown-unknown >/dev/null
+    python3 tests/run_wasm.py node
+
 # Lint: clippy for Rust + biome for TypeScript (C# build excluded — see lint-dotnet).
 lint: lint-rust lint-ts
 
