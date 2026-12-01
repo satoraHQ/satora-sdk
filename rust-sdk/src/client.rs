@@ -1359,7 +1359,10 @@ impl ClientBuilder {
     /// Supports direct Lightning/EVM creation, refresh, recovery, and async
     /// record APIs. The EVM operations that accept a wallet support async
     /// storage for funding, claim, and refund. Tracker, Arkade, bridge
-    /// execution, and gasless EVM deposit funding still need a sync store.
+    /// execution, gasless EVM deposit funding, sponsored UserOperation claims,
+    /// Lightning invoice replacement, EVM deposit recovery, refund continuation
+    /// and contract references still need a sync store.
+    /// Use one client and its clones with a store.
     /// On WASM the client and builder are local to the JS thread.
     pub fn async_storage(mut self, storage: AsyncSwapStorageHandle) -> Self {
         self.async_storage = Some(storage);

@@ -9,7 +9,7 @@ use crate::storage::SwapStorage;
 use crate::types::GetSwapResponse;
 
 impl Client {
-    /// Keep async ingestion on one client and its clones ordered. Creation
+    /// Keep async ingestion and deletion on one client and its clones ordered. Creation
     /// holds this before its request reaches the server so recovery cannot
     /// mistake the gap before its first commit for missing funding history.
     pub(super) async fn lock_swap_ingestion(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
@@ -103,7 +103,12 @@ impl Client {
     pub async fn delete_swap_async(&self, id: &str) -> Result<()> {
         match &self.storage {
             ClientStorage::Sync(_) => self.delete_swap(id),
-            ClientStorage::Async(store) => store.delete_swap(id).await,
+            ClientStorage::Async(store) => {
+                // A snapshot being persisted must not reinsert the record
+                // without the execution journal this removes.
+                let _ingestion = self.lock_swap_ingestion().await;
+                store.delete_swap(id).await
+            }
         }
     }
 
@@ -111,7 +116,10 @@ impl Client {
     pub async fn clear_swap_storage_async(&self) -> Result<()> {
         match &self.storage {
             ClientStorage::Sync(_) => self.clear_swap_storage(),
-            ClientStorage::Async(store) => store.clear().await,
+            ClientStorage::Async(store) => {
+                let _ingestion = self.lock_swap_ingestion().await;
+                store.clear().await
+            }
         }
     }
 

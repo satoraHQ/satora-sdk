@@ -37,6 +37,11 @@ pub type AsyncSwapStorageHandle = std::rc::Rc<dyn AsyncSwapStorage>;
 /// Operations must report success only after their transaction commits.
 /// Allocation, counter advancement and read/modify/write merges must be atomic
 /// within the backing store. A cancelled future may have already committed.
+/// Once its caller drops it, its write must either never commit or commit before
+/// any later operation on the store runs. A write that lands after later ones
+/// can release a newer execution reservation and allow a second broadcast.
+/// Use one client and its clones with a store; separate clients, browser tabs
+/// and processes do not share the locks that order creation, recovery and execution.
 /// Allocated indices may be skipped, but never reclaimed or reused, including
 /// after deletion or a restart.
 pub trait AsyncSwapStorage: StoragePlatform {
@@ -143,5 +148,133 @@ impl ClientStorage {
             Self::Sync(store) => store.store_swap(record),
             Self::Async(store) => store.store_swap(record).await,
         }
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+    use crate::InMemorySwapStorage;
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    /// Pauses the first snapshot write after the client has read the record.
+    #[derive(Default)]
+    struct PausingStore {
+        memory: InMemorySwapStorage,
+        pause: std::sync::atomic::AtomicBool,
+        writing: Notify,
+        resume: Notify,
+    }
+
+    impl AsyncSwapStorage for PausingStore {
+        fn next_key_index(&self) -> StorageFuture<'_, u32> {
+            Box::pin(async { self.memory.next_key_index() })
+        }
+
+        fn ensure_next_key_index(&self, next_index: u32) -> StorageFuture<'_, ()> {
+            Box::pin(async move { self.memory.ensure_next_key_index(next_index) })
+        }
+
+        fn store_swap(&self, record: StoredSwap) -> StorageFuture<'_, ()> {
+            Box::pin(async move {
+                if self.pause.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    self.writing.notify_one();
+                    self.resume.notified().await;
+                }
+                self.memory.store_swap(record)
+            })
+        }
+
+        fn get_swap<'a>(&'a self, id: &'a str) -> StorageFuture<'a, Option<StoredSwap>> {
+            Box::pin(async move { self.memory.get_swap(id) })
+        }
+
+        fn list_swaps(&self) -> StorageFuture<'_, Vec<StoredSwap>> {
+            Box::pin(async { self.memory.list_swaps() })
+        }
+
+        fn update_metadata<'a>(
+            &'a self,
+            id: &'a str,
+            metadata: SwapMetadata,
+        ) -> StorageFuture<'a, ()> {
+            Box::pin(async move { self.memory.update_metadata(id, metadata) })
+        }
+
+        fn delete_swap<'a>(&'a self, id: &'a str) -> StorageFuture<'a, ()> {
+            Box::pin(async move { self.memory.delete_swap(id) })
+        }
+
+        fn clear(&self) -> StorageFuture<'_, ()> {
+            Box::pin(async { self.memory.clear() })
+        }
+    }
+
+    async fn removal_waits_for_refresh(clear: bool) {
+        let responses: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/swap-responses.json")).unwrap();
+        let response = &responses["evm_to_lightning"];
+        let id = response["id"].as_str().unwrap();
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path(format!("/swap/{id}")))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(response))
+            .mount(&server)
+            .await;
+
+        let store = Arc::new(PausingStore::default());
+        let funded = SwapMetadata {
+            evm_fund_started: Some(true),
+            ..Default::default()
+        };
+        let record =
+            StoredSwap::new(7, serde_json::from_value(response.clone()).unwrap(), funded).unwrap();
+        store.memory.store_swap(record).unwrap();
+        store.pause.store(true, std::sync::atomic::Ordering::SeqCst);
+        let client = crate::Client::builder()
+            .base_url(server.uri())
+            .mnemonic("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about")
+            .async_storage(store.clone())
+            .build()
+            .unwrap();
+
+        let refreshing = client.clone();
+        let removing = client.clone();
+        let refresh = async { refreshing.refresh_swap(id).await };
+        let remove = async {
+            tokio::time::timeout(Duration::from_secs(5), store.writing.notified())
+                .await
+                .expect("refresh never reached its write");
+            let removal = async {
+                if clear {
+                    removing.clear_swap_storage_async().await
+                } else {
+                    removing.delete_swap_async(id).await
+                }
+            };
+            tokio::pin!(removal);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), &mut removal)
+                    .await
+                    .is_err(),
+                "removal ran between the refresh's read and write"
+            );
+            store.resume.notify_one();
+            removal.await
+        };
+        let (refreshed, removed) = tokio::join!(refresh, remove);
+        refreshed.unwrap();
+        removed.unwrap();
+        assert!(client.get_stored_swap_async(id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn delete_waits_for_a_snapshot_being_persisted() {
+        removal_waits_for_refresh(false).await;
+    }
+
+    #[tokio::test]
+    async fn clear_waits_for_a_snapshot_being_persisted() {
+        removal_waits_for_refresh(true).await;
     }
 }

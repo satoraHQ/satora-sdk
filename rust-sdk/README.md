@@ -118,8 +118,9 @@ claims, and refunds also await the execution journal. Use
 `fund_swap_with_wallet`, `claim_evm_with_wallet`,
 `refund_evm_with_wallet`, or `collab_refund_evm_with_wallet`.
 Tracker, Arkade, bridge execution, gasless deposit funding, sponsored
-UserOperation claims, and Lightning invoice replacement still require
-synchronous storage. WASM client and builder values stay on the JS thread.
+UserOperation claims, Lightning invoice replacement, EVM deposit recovery,
+refund continuation, and contract references still require synchronous
+storage. WASM client and builder values stay on the JS thread.
 
 If an EVM-source swap is recovered without a local record, treat its funding
 as unresolved. Attach a known transaction hash and verify its receipt, or
@@ -128,7 +129,8 @@ confirm that nothing was sent before releasing the reservation.
 Allocate indices and merge records in atomic store transactions. Use
 `StoredSwap::merge` and `StoredSwap::merge_metadata` to preserve existing
 record invariants. Return success after the transaction commits. If the
-future is cancelled, the write may still have committed. Use one client and
+future is cancelled, the write may still have committed. It must not commit
+after a later operation on the store has run. Use one client and
 its clones for execution against a store. Separate clients, browser tabs, and
 devices need coordination beyond local metadata merges.
 
