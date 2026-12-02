@@ -22,7 +22,7 @@ pub const DEFAULT_COMPOSE_SLIPPAGE_BPS: u16 = 100;
 /// The TypeScript SDK's EVM chains (`ALL_EVM_CHAIN_IDS` in tokens.ts) other than
 /// the Ethereum, Polygon and Arbitrum hubs. The daemon serves none of them; they
 /// are CCTP or USDT0 bridge chains.
-const BRIDGE_CHAIN_NAMES: [(&str, &str); 25] = [
+const BRIDGE_CHAIN_NAMES: [(&str, &str); 26] = [
     ("10", "Optimism"),
     ("8453", "Base"),
     ("43114", "Avalanche"),
@@ -48,6 +48,7 @@ const BRIDGE_CHAIN_NAMES: [(&str, &str); 25] = [
     ("988", "Stable"),
     ("4217", "Tempo"),
     ("196", "XLayer"),
+    ("33002", "Zero"),
 ];
 
 /// Native USDC on each CCTP chain outside the hubs (`CHAIN_ID_TO_CCTP_NAME` and

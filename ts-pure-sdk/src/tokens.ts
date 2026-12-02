@@ -165,6 +165,7 @@ export const ALL_EVM_CHAIN_IDS: Record<string, string> = {
   Stable: "988",
   Tempo: "4217",
   XLayer: "196",
+  Zero: "33002",
 };
 
 /** Reverse lookup: chain ID → chain name. */

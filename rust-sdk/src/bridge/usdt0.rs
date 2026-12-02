@@ -569,4 +569,9 @@ pub const CHAINS: &[Usdt0Chain] = &[
         eid: 30410,
         token: address!("0x20C00000000000000000000014f22CA97301EB73"),
     },
+    Usdt0Chain {
+        name: "Zero",
+        eid: 33002,
+        token: address!("0x779Ded0c9e1022225f8E0630b35a9b54bE713736"),
+    },
 ];

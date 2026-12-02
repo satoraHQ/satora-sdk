@@ -41,6 +41,8 @@ export const LZ_EIDS = {
   Stable: 30396,
   MegaETH: 30398,
   Tempo: 30410,
+  // Zero [EVM Zone] uses its native chain id as EID, outside the 30xxx range.
+  Zero: 33002,
   Tron: 30420,
 } as const;
 
@@ -75,4 +77,5 @@ export const USDT0_ADDRESSES: Record<string, string> = {
   Tempo: "0x20C00000000000000000000014f22CA97301EB73",
   Unichain: "0x9151434b16b9763660705744891fA906F660EcC5",
   XLayer: "0x779Ded0c9e1022225f8E0630b35a9b54bE713736",
+  Zero: "0x779Ded0c9e1022225f8E0630b35a9b54bE713736",
 };
