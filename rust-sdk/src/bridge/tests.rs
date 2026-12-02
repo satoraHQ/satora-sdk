@@ -83,7 +83,7 @@ fn cctp_layout_rejects_changed_immutable_fields_and_excess_fees() {
 #[test]
 fn registries_fees_and_solana_hooks_match_the_reference() {
     assert_eq!(CHAINS.len(), 15);
-    assert_eq!(usdt0::CHAINS.len(), 22);
+    assert_eq!(usdt0::CHAINS.len(), 23);
     assert_eq!(CctpChain::for_chain(50).unwrap().finality(), 2000);
     assert!(CctpChain::for_chain(8453).unwrap().requires_bridge());
     assert!(!CctpChain::for_chain(42161).unwrap().requires_bridge());
