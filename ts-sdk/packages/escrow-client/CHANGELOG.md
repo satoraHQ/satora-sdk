@@ -1,5 +1,13 @@
 # @satora/escrow-client
 
+## 15.0.5
+
+### Patch Changes
+
+- Updated dependencies [00c2dfd]
+- Updated dependencies [5a8ad33]
+  - @satora/swap@1.14.0
+
 ## 15.0.4
 
 ### Patch Changes
