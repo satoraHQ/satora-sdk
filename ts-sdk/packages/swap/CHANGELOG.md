@@ -1,5 +1,11 @@
 # @satora/swap
 
+## 1.14.1
+
+### Patch Changes
+
+- 6cc8e5b: Target backend 0.3.33 in the x-satora-server-version header.
+
 ## 1.14.0
 
 ### Minor Changes
