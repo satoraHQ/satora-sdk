@@ -80,11 +80,14 @@ async function clientWith(routes: {
       if (path === "/swap/lightning/arkade") return answer(L2A);
       if (path === "/swap/arkade/lightning") return answer(A2L);
       if (path === "/swap/recover") {
+        // A cursor the server could send for these swaps.
+        const swaps = (routes.recover ?? []) as { index: number }[];
+        const next = Math.max(2, ...swaps.map(({ index }) => index + 1));
         return answer({
-          swaps: routes.recover ?? [],
-          highest_index: 1,
-          next_index: 2,
-          scanned_until: 1,
+          swaps,
+          highest_index: next - 1,
+          next_index: next,
+          scanned_until: next - 1,
           complete: true,
         });
       }

@@ -603,6 +603,9 @@ function withDeadline<T>(
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
 }
 
+/** The Rust SDK's ceiling on a recovered next_index (rust-sdk client/api.rs). */
+const RECOVERY_MAX_NEXT_INDEX = 10_000_000 + 1_000;
+
 /** A key index the swap derivation path can take (`{index}'`). */
 function isHardenedIndex(index: number): boolean {
   return Number.isSafeInteger(index) && index >= 0 && index < 0x80000000;
@@ -3426,6 +3429,38 @@ export class Client {
       throw new Error("No recovery data returned");
     }
 
+    // The cursor moves the key index, so it is checked before anything is
+    // written, with the bounds the Rust SDK applies.
+    const start = options.startIndex ?? 0;
+    const cursorValid =
+      [data.next_index, data.scanned_until].every(Number.isSafeInteger) &&
+      data.scanned_until >= start &&
+      data.scanned_until < 2 ** 31 &&
+      data.next_index >= start &&
+      data.next_index <= data.scanned_until + 1 &&
+      data.next_index <= RECOVERY_MAX_NEXT_INDEX &&
+      data.swaps.every(
+        ({ index }) =>
+          Number.isSafeInteger(index) &&
+          index >= start &&
+          index < data.next_index,
+      );
+    if (!cursorValid) throw new Error("Invalid recovery cursor");
+
+    // Advance the key index before storing anything, so a failure further on
+    // cannot leave it behind the recovered swaps, and never regress it:
+    // recovery from an old startIndex can return a lower next_index.
+    if (this.#signerStorage) {
+      const currentKeyIndex = await this.getKeyIndex();
+      if (data.next_index > currentKeyIndex)
+        await this.setKeyIndex(data.next_index);
+    } else {
+      this.#ephemeralKeyIndex = Math.max(
+        this.#ephemeralKeyIndex,
+        data.next_index,
+      );
+    }
+
     const storedSwaps: StoredSwap[] = [];
     this.#logger.debug({
       event: "client.recover.response",
@@ -3486,51 +3521,64 @@ export class Client {
           client_evm_address?: string;
           gasless?: boolean;
         };
+        const depositor = response.client_evm_address?.toLowerCase();
         if (
-          !response.client_evm_address ||
-          deriveEvmAddress(current.secretKey).toLowerCase() ===
-            response.client_evm_address.toLowerCase()
+          !depositor ||
+          [current.secretKey, ...this.#rustSwapEvmKeys(current.keyIndex)].some(
+            (key) => deriveEvmAddress(key).toLowerCase() === depositor,
+          )
         )
           continue;
         // A refund continuation reuses a refunded swap's account; a gasless
-        // retry reuses an expired one's (fundFromSwapId).
+        // retry reuses an expired one's (fundFromSwapId). Only a record whose
+        // key this seed derives at its index can lend its account.
         const reusable = response.gasless
           ? ["expired", "clientrefunded", "clientrefundedserverrefunded"]
           : ["clientrefunded", "clientrefundedserverrefunded"];
-        const predecessor = recovered.find(
-          (candidate) =>
-            candidate.swapId !== current.swapId &&
-            reusable.includes(candidate.response.status) &&
-            candidate.keyIndex < current.keyIndex &&
-            deriveEvmAddress(
-              this.deriveSwapParamsAtIndex(candidate.keyIndex).secretKey,
-            ).toLowerCase() ===
-              deriveEvmAddress(candidate.secretKey).toLowerCase() &&
-            deriveEvmAddress(candidate.secretKey).toLowerCase() ===
-              response.client_evm_address!.toLowerCase(),
-        );
-        if (predecessor) {
-          const updated = {
-            ...current,
-            evmDepositorSecretKey: predecessor.secretKey,
-            evmDepositorKeyIndex: predecessor.keyIndex,
-          };
-          await this.#swapStorage.store(updated);
-          const index = storedSwaps.findIndex(
-            (swap) => swap.swapId === current.swapId,
+        let lent: { keyIndex: number; secretKey: string } | undefined;
+        for (const candidate of recovered) {
+          if (
+            candidate.swapId === current.swapId ||
+            !reusable.includes(candidate.response.status) ||
+            !isHardenedIndex(candidate.keyIndex) ||
+            candidate.keyIndex >= current.keyIndex
+          )
+            continue;
+          const [swapKey, ...rustKeys] = this.#swapEvmKeysAt(
+            candidate.keyIndex,
           );
-          if (index >= 0) storedSwaps[index] = updated;
+          if (!sameEvmKey(swapKey, candidate.secretKey)) continue;
+          const secretKey = [swapKey, ...rustKeys].find(
+            (key) => deriveEvmAddress(key).toLowerCase() === depositor,
+          );
+          if (secretKey) {
+            lent = { keyIndex: candidate.keyIndex, secretKey };
+            break;
+          }
         }
+        if (!lent) continue;
+        // Write onto a fresh copy, not the snapshot: storage only replaces
+        // whole records, and the scan above is slow enough for a funding hash
+        // or burn to land meanwhile. A write between this read and the store
+        // can still be lost.
+        const latest = await this.#swapStorage.get(current.swapId);
+        if (
+          !latest ||
+          latest.evmFundingTerms?.depositor ||
+          latest.evmDepositorSecretKey
+        )
+          continue;
+        const updated = {
+          ...latest,
+          evmDepositorSecretKey: lent.secretKey,
+          evmDepositorKeyIndex: lent.keyIndex,
+        };
+        await this.#swapStorage.store(updated);
+        const index = storedSwaps.findIndex(
+          (swap) => swap.swapId === current.swapId,
+        );
+        if (index >= 0) storedSwaps[index] = updated;
       }
-    }
-
-    // Update key index so new swaps don't reuse indices, but never regress an
-    // existing local index. Recovery may be run from an old startIndex or return
-    // no swaps, in which case data.next_index can be lower than the local index.
-    const currentKeyIndex = await this.getKeyIndex();
-    const nextKeyIndex = Math.max(currentKeyIndex, data.next_index);
-    if (nextKeyIndex !== currentKeyIndex) {
-      await this.setKeyIndex(nextKeyIndex);
     }
 
     return {
