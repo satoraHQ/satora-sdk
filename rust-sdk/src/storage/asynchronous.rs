@@ -78,6 +78,14 @@ pub trait AsyncSwapStorage: StoragePlatform {
 
     /// Forget this wallet's records while retaining the allocation counter.
     fn clear(&self) -> StorageFuture<'_, ()>;
+
+    /// The wallet ID the store is scoped to, if it knows it: the string form
+    /// of the signer's [`crate::Signer::derive_user_id_xpub`], which
+    /// [`crate::AsyncSqliteSwapStorage::open`] takes. The client refuses to
+    /// build when it differs from the ID its signer derives.
+    fn wallet_id(&self) -> Option<&str> {
+        None
+    }
 }
 
 #[derive(Clone)]

@@ -1462,9 +1462,15 @@ impl ClientBuilder {
             ));
         }
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        if (self.storage.is_some() || self.async_storage.is_some()) && self.storage_path.is_some() {
+        if self.storage.is_some() && self.storage_path.is_some() {
             return Err(Error::Storage(
-                "custom storage and storage_path are mutually exclusive".into(),
+                "storage and storage_path are mutually exclusive".into(),
+            ));
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        if self.async_storage.is_some() && self.storage_path.is_some() {
+            return Err(Error::Storage(
+                "async_storage and storage_path are mutually exclusive".into(),
             ));
         }
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -1512,6 +1518,17 @@ impl ClientBuilder {
                 ));
             }
         };
+        // Another wallet's partition looks empty, so key indices would restart at 0.
+        if let Some(scoped) = self
+            .async_storage
+            .as_ref()
+            .and_then(|store| store.wallet_id())
+            && scoped != signer.derive_user_id_xpub()?.to_string()
+        {
+            return Err(Error::Storage(
+                "async_storage is scoped to another wallet; open it with this signer's derive_user_id_xpub()".into(),
+            ));
+        }
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         let storage: Arc<dyn SwapStorage> = match (self.storage, self.storage_path) {
             (Some(storage), _) => storage,
@@ -2036,6 +2053,8 @@ mod tests {
     use super::*;
     use crate::storage::InMemoryWalletStorage;
 
+    const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
     fn arkade_config(identity_mnemonic: &str) -> crate::arkade::ArkadeConfig {
         crate::arkade::ArkadeConfig {
             arkade_server_url: "http://127.0.0.1:1".into(),
@@ -2136,6 +2155,78 @@ mod tests {
             "{stalled:?}"
         );
         assert!(client.wallet_execution.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_async_sqlite_store_for_another_wallet_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("swaps.sqlite");
+        let build = |store: crate::AsyncSqliteSwapStorage| {
+            Client::builder()
+                .mnemonic(TEST_MNEMONIC)
+                .async_storage(Arc::new(store))
+                .build()
+        };
+        let other = crate::AsyncSqliteSwapStorage::open(&path, "wallet")
+            .await
+            .unwrap();
+        let refused = build(other);
+        assert!(
+            matches!(&refused, Err(Error::Storage(message)) if message.contains("another wallet")),
+            "{:?}",
+            refused.err()
+        );
+        let derived = Signer::from_mnemonic(TEST_MNEMONIC)
+            .unwrap()
+            .derive_user_id_xpub()
+            .unwrap()
+            .to_string();
+        let own = crate::AsyncSqliteSwapStorage::open(&path, derived)
+            .await
+            .unwrap();
+        assert!(build(own).is_ok());
+    }
+
+    #[test]
+    fn storage_and_storage_path_keep_their_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let built = Client::builder()
+            .mnemonic(TEST_MNEMONIC)
+            .storage(InMemorySwapStorage::shared())
+            .storage_path(dir.path().join("swaps.sqlite"))
+            .build();
+        assert!(
+            matches!(&built, Err(Error::Storage(message)) if message == "storage and storage_path are mutually exclusive"),
+            "{:?}",
+            built.err()
+        );
+    }
+
+    #[tokio::test]
+    async fn async_storage_excludes_the_sync_storage_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let async_path = dir.path().join("async.sqlite");
+        let store = crate::AsyncSqliteSwapStorage::open(&async_path, "wallet")
+            .await
+            .unwrap();
+        let with = |builder: ClientBuilder| {
+            builder
+                .mnemonic(TEST_MNEMONIC)
+                .async_storage(Arc::new(store.clone()))
+                .build()
+        };
+        let storage = with(Client::builder().storage(InMemorySwapStorage::shared()));
+        assert!(
+            matches!(&storage, Err(Error::Storage(message)) if message == "async_storage and storage are mutually exclusive"),
+            "{:?}",
+            storage.err()
+        );
+        let path = with(Client::builder().storage_path(dir.path().join("swaps.sqlite")));
+        assert!(
+            matches!(&path, Err(Error::Storage(message)) if message == "async_storage and storage_path are mutually exclusive"),
+            "{:?}",
+            path.err()
+        );
     }
 
     #[tokio::test]

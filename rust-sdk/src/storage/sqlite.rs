@@ -70,6 +70,10 @@ impl SqliteSwapStorage {
         })
     }
 
+    pub(crate) fn wallet_id(&self) -> &str {
+        &self.wallet_id
+    }
+
     fn read_record(
         connection: &Connection,
         wallet_id: &str,

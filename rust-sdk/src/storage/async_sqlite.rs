@@ -22,6 +22,9 @@ pub struct AsyncSqliteSwapStorage {
 }
 
 impl AsyncSqliteSwapStorage {
+    /// `wallet_id` must be the signer's `derive_user_id_xpub()` as a string,
+    /// the ID [`crate::ClientBuilder::storage_path`] derives. A client refuses
+    /// to build on a store opened under any other ID.
     pub async fn open(path: impl Into<PathBuf>, wallet_id: impl Into<String>) -> Result<Self> {
         let path = path.into();
         let wallet_id = wallet_id.into();
@@ -106,6 +109,10 @@ impl AsyncSwapStorage for AsyncSqliteSwapStorage {
     fn clear(&self) -> StorageFuture<'_, ()> {
         self.run(SwapStorage::clear)
     }
+
+    fn wallet_id(&self) -> Option<&str> {
+        Some(self.storage.wallet_id())
+    }
 }
 
 #[cfg(test)]
@@ -135,7 +142,13 @@ mod tests {
         let response = &responses["evm_to_lightning"];
         let id = response["id"].as_str().unwrap();
         let index = 7;
-        let legacy = SqliteSwapStorage::open(&path, "wallet").unwrap();
+        let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let wallet_id = crate::Signer::from_mnemonic(mnemonic)
+            .unwrap()
+            .derive_user_id_xpub()
+            .unwrap()
+            .to_string();
+        let legacy = SqliteSwapStorage::open(&path, &wallet_id).unwrap();
         legacy.put_swap_key_index(id, index).unwrap();
         drop(legacy);
 
@@ -144,10 +157,12 @@ mod tests {
             .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(response))
             .mount(&server)
             .await;
-        let store = AsyncSqliteSwapStorage::open(&path, "wallet").await.unwrap();
+        let store = AsyncSqliteSwapStorage::open(&path, wallet_id)
+            .await
+            .unwrap();
         let client = crate::Client::builder()
             .base_url(server.uri())
-            .mnemonic("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about")
+            .mnemonic(mnemonic)
             .async_storage(Arc::new(store))
             .build()
             .unwrap();
