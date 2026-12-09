@@ -1347,7 +1347,7 @@ impl ClientBuilder {
     }
 
     /// Storage backend for swap key indices. Defaults to [`InMemorySwapStorage`].
-    /// Mutually exclusive with `Self::storage_path`.
+    /// Mutually exclusive with `Self::storage_path` and [`Self::async_storage`].
     pub fn storage(mut self, storage: Arc<dyn SwapStorage>) -> Self {
         self.storage = Some(storage);
         self
@@ -1370,7 +1370,8 @@ impl ClientBuilder {
     }
 
     /// Persist key indices in SQLite, automatically partitioned by signing wallet.
-    /// The parent directory must exist. Mutually exclusive with [`Self::storage`].
+    /// The parent directory must exist. Mutually exclusive with [`Self::storage`]
+    /// and [`Self::async_storage`].
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub fn storage_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.storage_path = Some(path.into());

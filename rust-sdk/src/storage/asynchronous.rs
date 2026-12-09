@@ -44,6 +44,9 @@ pub type AsyncSwapStorageHandle = std::rc::Rc<dyn AsyncSwapStorage>;
 /// and processes do not share the locks that order creation, recovery and execution.
 /// Allocated indices may be skipped, but never reclaimed or reused, including
 /// after deletion or a restart.
+///
+/// On native targets an implementation must be `Send + Sync`, since its
+/// futures can move between executor threads. On WASM it may hold JS objects.
 pub trait AsyncSwapStorage: StoragePlatform {
     /// Allocate a fresh index below 2^31. Return an error on exhaustion.
     fn next_key_index(&self) -> StorageFuture<'_, u32>;

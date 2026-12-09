@@ -92,7 +92,8 @@ targets it continues to require thread-safe wallets and `Send` futures.
 Use `create_swap_request` with an explicit Lightning/EVM route and destination.
 Arkade, on-chain Bitcoin execution, file-backed SQLite, WebSockets and the
 background tracker are native-only. The WASM client defaults to in-memory
-storage and still uses the synchronous storage interface.
+storage; pass an async store to keep records across page loads (see async swap
+storage below).
 
 Run the same WASM integration test in Node.js and a headless browser with
 `python3 tests/run_wasm.py`. It needs `wasm-bindgen-test-runner` from the
@@ -120,8 +121,9 @@ claims, and refunds also await the execution journal. Use
 Tracker, Arkade, bridge execution, gasless deposit funding, sponsored
 UserOperation claims, Lightning invoice replacement, EVM deposit recovery,
 refund continuation, and contract references still require synchronous
-storage, and `SwapTracker::new` refuses a client with an async store. WASM
-client and builder values stay on the JS thread.
+storage, and `SwapTracker::new` refuses a client with an async store. On WASM,
+`Client` and `ClientBuilder` hold the store as an `Rc`, so they are neither
+`Send` nor `Sync` whichever storage they use. Keep them on the JS thread.
 
 If an EVM-source swap is recovered without a local record, treat its funding
 as unresolved. Attach a known transaction hash and verify its receipt, or
@@ -135,10 +137,13 @@ after a later operation on the store has run. Use one client and
 its clones for execution against a store. Separate clients, browser tabs, and
 devices need coordination beyond local metadata merges.
 
-Native callers can use `AsyncSqliteSwapStorage::open` with the wallet's
-recovery xpub as the wallet ID. The adapter uses Tokio's blocking pool and
-opens the same SQLite files as the synchronous store. Existing storage APIs
-and the native .NET wrapper keep their synchronous behavior.
+Native callers can use `AsyncSqliteSwapStorage::open` with the string form of
+`Signer::derive_user_id_xpub()` as the wallet ID, the ID `storage_path`
+derives. `ClientBuilder::build` refuses a store opened under any other ID:
+that wallet's partition looks empty, so its records would be missing and key
+indices would restart at 0. The adapter uses Tokio's blocking pool and opens
+the same SQLite files as the synchronous store. Existing storage APIs and the
+native .NET wrapper keep their synchronous behavior.
 
 ## Current coverage
 

@@ -29,6 +29,13 @@ core (`../rust-sdk`) via [UniFFI](https://github.com/mozilla/uniffi-rs).
 +----------------------------+
 ```
 
+## Swap storage
+
+Swap records stay in memory for the client's lifetime, or in `swaps.sqlite`
+under the `dataDirectory` given to the client. The wrapper uses the Rust SDK's
+synchronous SQLite storage; the Rust `AsyncSwapStorage` API is not exposed to
+.NET.
+
 ## Supported swap pairs
 
 `Client::CreateSwapAsync` routes **EVM-stablecoin → BTC on Arkade**,
