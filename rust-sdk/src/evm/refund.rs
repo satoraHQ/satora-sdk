@@ -11,6 +11,7 @@ use crate::client::check_status;
 use crate::logging::sdk_log;
 use crate::types::EvmHtlcKind;
 use alloy::sol_types::SolCall;
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 alloy::sol! {
@@ -623,8 +624,11 @@ impl Client {
         options: RefundOptions,
         depositor: bool,
     ) -> Result<EvmReceipt> {
-        crate::runtime::timeout(options.timeout, async {
-            let _execution = self.evm_execution.lock().await;
+        let deadline = crate::runtime::Deadline::after(options.timeout);
+        let timed_out =
+            || Error::Timeout("EVM refund timed out; inspect its stored transaction".into());
+        let sent = deadline.run(async {
+            let execution = self.evm_execution.clone().lock_owned().await;
             let stored = self
                 .get_stored_swap_async(id).await?
                 .ok_or_else(|| invalid("swap record missing"))?;
@@ -639,7 +643,10 @@ impl Client {
                 .read_funded_evm_htlc(id, wallet, &options, pending.is_none(), any_submitter)
                 .await?;
             if let Some(hash) = pending {
-                return self.verified_refund(id, wallet, &htlc, parse(hash)?).await;
+                return self
+                    .verified_refund(id, wallet, &htlc, parse(hash)?)
+                    .await
+                    .map(ControlFlow::Break);
             }
             let resend = metadata.evm_refund_started == Some(true);
             if resend && !depositor {
@@ -724,19 +731,12 @@ impl Client {
                 },
             ).await?;
             let hash = wallet.send_transaction(&tx).await?;
-            self.update_swap_metadata_async(
-                id,
-                SwapMetadata {
-                    evm_refund_txid: Some(hash.to_string()),
-                    ..Default::default()
-                },
-            ).await?;
-            self.verified_refund(id, wallet, &htlc, hash).await
+            Ok(ControlFlow::Continue((execution, htlc, hash)))
         })
         .await
-        .map_err(|_| {
-            Error::Timeout("EVM refund timed out; inspect its stored transaction".into())
-        })?
+        .map_err(|_| timed_out())??;
+        self.refund_broadcast(id, wallet, &deadline, sent, timed_out)
+            .await
     }
 
     /// Refund the swap's funded EVM HTLC before its timelock, with the server's
@@ -771,10 +771,16 @@ impl Client {
         options: RefundOptions,
         depositor: bool,
     ) -> Result<EvmReceipt> {
-        crate::runtime::timeout(options.timeout, async {
+        let deadline = crate::runtime::Deadline::after(options.timeout);
+        let timed_out = || {
+            Error::Timeout(
+                "collaborative EVM refund timed out; inspect its stored transaction".into(),
+            )
+        };
+        let sent = deadline.run(async {
             // A recorded submission is verified from the chain alone, so a
             // retry does not depend on the API being up.
-            let _execution = self.evm_execution.lock().await;
+            let execution = self.evm_execution.clone().lock_owned().await;
             let metadata = self
                 .get_stored_swap_async(id).await?
                 .ok_or_else(|| invalid("swap record missing"))?
@@ -784,7 +790,10 @@ impl Client {
                 .read_funded_evm_htlc(id, wallet, &options, false, false)
                 .await?;
             if let Some(hash) = pending {
-                return self.verified_refund(id, wallet, &htlc, parse(hash)?).await;
+                return self
+                    .verified_refund(id, wallet, &htlc, parse(hash)?)
+                    .await
+                    .map(ControlFlow::Break);
             }
             if metadata.evm_refund_started == Some(true) && !depositor {
                 return Err(invalid(
@@ -890,19 +899,45 @@ impl Client {
                 },
             ).await?;
             let hash = wallet.send_transaction(&tx).await?;
-            self.update_swap_metadata_async(
+            Ok(ControlFlow::Continue((execution, htlc, hash)))
+        })
+        .await
+        .map_err(|_| timed_out())??;
+        self.refund_broadcast(id, wallet, &deadline, sent, timed_out)
+            .await
+    }
+
+    /// Records the refund just broadcast, then verifies it within what is left
+    /// of the timeout. A refund that was already recorded passes through.
+    async fn refund_broadcast(
+        &self,
+        id: &str,
+        wallet: &dyn EvmWallet,
+        deadline: &crate::runtime::Deadline,
+        sent: ControlFlow<EvmReceipt, (tokio::sync::OwnedMutexGuard<()>, EvmHtlc, B256)>,
+        timed_out: impl Fn() -> Error,
+    ) -> Result<EvmReceipt> {
+        let (execution, htlc, hash) = match sent {
+            ControlFlow::Break(receipt) => return Ok(receipt),
+            ControlFlow::Continue(sent) => sent,
+        };
+        let _execution = self
+            .record_broadcast(
                 id,
                 SwapMetadata {
                     evm_refund_txid: Some(hash.to_string()),
                     ..Default::default()
                 },
-            ).await?;
-            self.verified_refund(id, wallet, &htlc, hash).await
-        })
-        .await
-        .map_err(|_| {
-            Error::Timeout("collaborative EVM refund timed out; inspect its stored transaction".into())
-        })?
+                Some(execution),
+                deadline,
+                &format!("refund transaction {hash} was broadcast"),
+                "record it with attach_evm_refund_transaction before retrying",
+            )
+            .await?;
+        deadline
+            .run(self.verified_refund(id, wallet, &htlc, hash))
+            .await
+            .map_err(|_| timed_out())?
     }
 
     /// A refund that mined and reverted refunded nothing, so it is released for

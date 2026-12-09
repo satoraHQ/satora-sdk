@@ -293,27 +293,85 @@ impl Client {
         wallet: &dyn EvmWallet,
         options: FundingOptions,
     ) -> Result<EvmReceipt> {
-        let timeout = options.timeout;
-        crate::runtime::timeout(
-            timeout,
-            self.fund_swap_with_wallet_inner(id, wallet, options),
-        )
-        .await
-        .map_err(|_| {
+        let deadline = crate::runtime::Deadline::after(options.timeout);
+        let timed_out = || {
             Error::Timeout(
                 "EVM funding timed out; inspect the stored funding transaction before retrying"
                     .into(),
             )
-        })?
+        };
+        let (coordinator, lock_token) = (options.coordinator, options.lock_token);
+        let (execution, context, hash) = deadline
+            .run(self.send_funding(id, wallet, options))
+            .await
+            .map_err(|_| timed_out())??;
+        // A failed record is a Storage error after the broadcast; evm_fund_started
+        // makes a retry fail with UnresolvedFunding rather than fund twice.
+        let execution = self
+            .record_broadcast(
+                id,
+                SwapMetadata {
+                    evm_fund_txid: Some(hash.to_string()),
+                    evm_coordinator_address: Some(coordinator.to_string()),
+                    ..Default::default()
+                },
+                Some(execution),
+                &deadline,
+                &format!("funding transaction {hash} was broadcast"),
+                "record it with attach_evm_funding_transaction before retrying",
+            )
+            .await?;
+        let receipt = deadline
+            .run(async {
+                let receipt = wallet.wait_for_receipt(hash).await?;
+                if !receipt.success {
+                    return Err(invalid(format!(
+                        "funding transaction {} reverted",
+                        receipt.transaction_hash
+                    )));
+                }
+                let created = matching_creation(
+                    &receipt.logs,
+                    &context,
+                    context.lock_sender(Some(coordinator)),
+                    lock_token,
+                )?;
+                if created.is_none() {
+                    return Err(invalid(
+                        "receipt contains no matching HTLC creation; inspect the stored transaction before retrying",
+                    ));
+                }
+                Ok(receipt)
+            })
+            .await
+            .map_err(|_| timed_out())??;
+        // The wallet replaced or sped up the transaction; refunds look up the mined one.
+        if receipt.transaction_hash != hash {
+            let mined = receipt.transaction_hash;
+            self.record_broadcast(
+                id,
+                SwapMetadata {
+                    evm_fund_txid: Some(mined.to_string()),
+                    ..Default::default()
+                },
+                execution,
+                &deadline,
+                &format!("funding transaction {mined}, which replaced {hash}, was mined"),
+                "no attach is needed, a refund looks the mined one up through the server",
+            )
+            .await?;
+        }
+        Ok(receipt)
     }
 
-    async fn fund_swap_with_wallet_inner(
+    /// Everything up to the funding broadcast, under the execution lock it returns.
+    async fn send_funding(
         &self,
         id: &str,
         wallet: &dyn EvmWallet,
         options: FundingOptions,
-    ) -> Result<EvmReceipt> {
-        let _execution = self.evm_execution.lock().await;
+    ) -> Result<(tokio::sync::OwnedMutexGuard<()>, EvmContext, B256)> {
+        let execution = self.evm_execution.clone().lock_owned().await;
         let stored = self
             .get_stored_swap_async(id)
             .await?
@@ -458,47 +516,7 @@ impl Client {
         )
         .await?;
         let hash = wallet.send_transaction(&tx).await?;
-        // A failure here is Storage after the broadcast; evm_fund_started makes a retry
-        // fail with UnresolvedFunding rather than fund twice.
-        self.update_swap_metadata_async(
-            id,
-            SwapMetadata {
-                evm_fund_txid: Some(hash.to_string()),
-                evm_coordinator_address: Some(options.coordinator.to_string()),
-                ..Default::default()
-            },
-        )
-        .await?;
-        let receipt = wallet.wait_for_receipt(hash).await?;
-        if !receipt.success {
-            return Err(invalid(format!(
-                "funding transaction {} reverted",
-                receipt.transaction_hash
-            )));
-        }
-        let created = matching_creation(
-            &receipt.logs,
-            &context,
-            context.lock_sender(Some(options.coordinator)),
-            options.lock_token,
-        )?;
-        if created.is_none() {
-            return Err(invalid(
-                "receipt contains no matching HTLC creation; inspect the stored transaction before retrying",
-            ));
-        }
-        // The wallet replaced or sped up the transaction; refunds look up the mined one.
-        if receipt.transaction_hash != hash {
-            self.update_swap_metadata_async(
-                id,
-                SwapMetadata {
-                    evm_fund_txid: Some(receipt.transaction_hash.to_string()),
-                    ..Default::default()
-                },
-            )
-            .await?;
-        }
-        Ok(receipt)
+        Ok((execution, context, hash))
     }
 }
 

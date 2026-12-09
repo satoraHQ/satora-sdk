@@ -243,40 +243,55 @@ impl Client {
         max_native_fee: U256,
         precondition: ClaimPrecondition<'_>,
     ) -> Result<EvmReceipt> {
-        crate::runtime::timeout(options.timeout, async {
-            let _execution = self.evm_execution.lock().await;
-            precondition()?;
-            let (material, tx) = self
-                .prepare_evm_claim(id, wallet, &options, calls, max_native_fee)
+        let deadline = crate::runtime::Deadline::after(options.timeout);
+        let timed_out =
+            || Error::Timeout("EVM claim timed out; inspect its stored transaction".into());
+        let (execution, material, hash) = deadline
+            .run(async {
+                let execution = self.evm_execution.clone().lock_owned().await;
+                precondition()?;
+                let (material, tx) = self
+                    .prepare_evm_claim(id, wallet, &options, calls, max_native_fee)
+                    .await?;
+                // The preimage is only sent to RPC after the funded identity and deadline checks.
+                wallet.call(&tx).await?;
+                self.update_swap_metadata_async(
+                    id,
+                    SwapMetadata {
+                        evm_claim_started: Some(true),
+                        ..Default::default()
+                    },
+                )
                 .await?;
-            // The preimage is only sent to RPC after the funded identity and deadline checks.
-            wallet.call(&tx).await?;
-            self.update_swap_metadata_async(
-                id,
-                SwapMetadata {
-                    evm_claim_started: Some(true),
-                    ..Default::default()
-                },
-            )
-            .await?;
-            let hash = wallet.send_transaction(&tx).await?;
-            self.update_swap_metadata_async(
+                let hash = wallet.send_transaction(&tx).await?;
+                Ok::<_, Error>((execution, material, hash))
+            })
+            .await
+            .map_err(|_| timed_out())??;
+        let _execution = self
+            .record_broadcast(
                 id,
                 SwapMetadata {
                     evm_claim_txid: Some(hash.to_string()),
                     target_address: Some(options.destination.to_string()),
                     ..Default::default()
                 },
+                Some(execution),
+                &deadline,
+                &format!("claim transaction {hash} was broadcast"),
+                "record it with attach_evm_claim_transaction before retrying",
             )
             .await?;
-            let receipt = wallet.wait_for_receipt(hash).await?;
-            material
-                .htlc
-                .verify_redeem_receipt(&receipt, material.preimage)?;
-            Ok(receipt)
-        })
-        .await
-        .map_err(|_| Error::Timeout("EVM claim timed out; inspect its stored transaction".into()))?
+        deadline
+            .run(async {
+                let receipt = wallet.wait_for_receipt(hash).await?;
+                material
+                    .htlc
+                    .verify_redeem_receipt(&receipt, material.preimage)?;
+                Ok(receipt)
+            })
+            .await
+            .map_err(|_| timed_out())?
     }
 
     async fn prepare_evm_claim(
@@ -397,8 +412,10 @@ impl Client {
         wallet: &dyn EvmWallet,
         mut options: EvmClaimOptions,
     ) -> Result<EvmSubmission> {
-        crate::runtime::timeout(options.timeout,async {
-            let _execution = self.evm_execution.lock().await;
+        let destination = options.destination;
+        let deadline = crate::runtime::Deadline::after(options.timeout);
+        let (execution, submitted, hash) = deadline.run(async {
+            let execution = self.evm_execution.clone().lock_owned().await;
             let material = self.claim_material(id,wallet,&options).await?;
             // The daemon settles a native lock with a fixed shape: no calls, the coin
             // swept to the destination, at least the full amount.
@@ -441,9 +458,32 @@ impl Client {
             // name yet, so the claim flag stays set. The caller releases it only if the
             // server abandons the relay and the swap reads server-funded again.
             let hash = if submitted.tx_hash.is_empty() { None } else { Some(parse::<B256>(&submitted.tx_hash)?.to_string()) };
-            self.update_swap_metadata_async(id,SwapMetadata { evm_claim_txid:hash,target_address:Some(options.destination.to_string()),..Default::default() }).await?;
-            Ok(submitted)
-        }).await.map_err(|_| Error::Timeout("gasless EVM claim timed out".into()))?
+            Ok::<_, Error>((execution, submitted, hash))
+        }).await.map_err(|_| Error::Timeout("gasless EVM claim timed out".into()))??;
+        let (submission, recover) = match &hash {
+            Some(hash) => (
+                format!("gasless claim transaction {hash} was broadcast"),
+                "record it with attach_evm_claim_transaction before retrying",
+            ),
+            None => (
+                "the server accepted the gasless claim without a transaction hash".to_owned(),
+                "wait for the server to name its claim transaction, then record it with attach_evm_claim_transaction",
+            ),
+        };
+        self.record_broadcast(
+            id,
+            SwapMetadata {
+                evm_claim_txid: hash,
+                target_address: Some(destination.to_string()),
+                ..Default::default()
+            },
+            Some(execution),
+            &deadline,
+            &submission,
+            recover,
+        )
+        .await?;
+        Ok(submitted)
     }
 }
 

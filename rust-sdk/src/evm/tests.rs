@@ -7258,3 +7258,503 @@ fn a_swap_response_keeps_the_destination_mint_txid() {
         json!("0xmint")
     );
 }
+
+/// An async store that fails or holds the write of one broadcast hash field
+/// and passes everything else through.
+struct HashGate {
+    inner: Arc<InMemorySwapStorage>,
+    fail: bool,
+    /// With `fail`, only this value of the field fails; others are held.
+    fail_only: std::sync::Mutex<Option<String>>,
+    field: fn(&SwapMetadata) -> &Option<String>,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Semaphore,
+}
+
+impl HashGate {
+    fn client(inner: &Arc<InMemorySwapStorage>, fail: bool) -> (Client, Arc<Self>) {
+        Self::gating(inner, fail, |metadata| &metadata.evm_claim_txid, None)
+    }
+
+    fn gating(
+        inner: &Arc<InMemorySwapStorage>,
+        fail: bool,
+        field: fn(&SwapMetadata) -> &Option<String>,
+        base_url: Option<String>,
+    ) -> (Client, Arc<Self>) {
+        let gate = Arc::new(Self {
+            inner: inner.clone(),
+            fail,
+            fail_only: std::sync::Mutex::new(None),
+            field,
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Semaphore::new(0),
+        });
+        let mut builder = Client::builder().mnemonic(MNEMONIC);
+        if let Some(base_url) = base_url {
+            builder = builder.base_url(base_url);
+        }
+        let client = builder.async_storage(gate.clone()).build().unwrap();
+        (client, gate)
+    }
+
+    fn recorded(&self) -> Option<String> {
+        (self.field)(&self.inner.get_swap("test").unwrap().unwrap().metadata).clone()
+    }
+}
+
+impl crate::AsyncSwapStorage for HashGate {
+    fn next_key_index(&self) -> crate::StorageFuture<'_, u32> {
+        Box::pin(async { self.inner.next_key_index() })
+    }
+    fn ensure_next_key_index(&self, next_index: u32) -> crate::StorageFuture<'_, ()> {
+        Box::pin(async move { self.inner.ensure_next_key_index(next_index) })
+    }
+    fn store_swap(&self, record: StoredSwap) -> crate::StorageFuture<'_, ()> {
+        Box::pin(async move { self.inner.store_swap(record) })
+    }
+    fn get_swap<'a>(&'a self, id: &'a str) -> crate::StorageFuture<'a, Option<StoredSwap>> {
+        Box::pin(async move { self.inner.get_swap(id) })
+    }
+    fn list_swaps(&self) -> crate::StorageFuture<'_, Vec<StoredSwap>> {
+        Box::pin(async { self.inner.list_swaps() })
+    }
+    fn update_metadata<'a>(
+        &'a self,
+        id: &'a str,
+        metadata: SwapMetadata,
+    ) -> crate::StorageFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some(value) = (self.field)(&metadata) {
+                let only = self.fail_only.lock().unwrap().clone();
+                if self.fail && only.is_none_or(|only| &only == value) {
+                    return Err(Error::Storage("disk full".into()));
+                }
+                self.entered.notify_one();
+                // Each permit lets one write through.
+                self.release.acquire().await.unwrap().forget();
+            }
+            self.inner.update_metadata(id, metadata)
+        })
+    }
+    fn delete_swap<'a>(&'a self, id: &'a str) -> crate::StorageFuture<'a, ()> {
+        Box::pin(async move { self.inner.delete_swap(id) })
+    }
+    fn clear(&self) -> crate::StorageFuture<'_, ()> {
+        Box::pin(async { self.inner.clear() })
+    }
+}
+
+#[tokio::test]
+async fn a_broadcast_claim_the_store_cannot_record_is_named_in_the_error() {
+    let (_, wallet, inner) = setup(true);
+    let (client, gate) = HashGate::client(&inner, true);
+    let error = client
+        .claim_evm_with_wallet("test", &wallet, claim_options(&wallet), vec![])
+        .await
+        .unwrap_err();
+    let hash = B256::repeat_byte(99).to_string();
+    assert!(
+        matches!(&error, Error::Storage(message)
+            if message.contains(&hash) && message.contains("attach_evm_claim_transaction")),
+        "{error:?}"
+    );
+    assert_eq!(wallet.sent.lock().unwrap().len(), 1);
+    assert_eq!(gate.recorded(), None);
+}
+
+#[tokio::test]
+async fn the_claim_timeout_does_not_cut_short_the_record_of_its_broadcast() {
+    let (_, wallet, inner) = setup(true);
+    let (client, gate) = HashGate::client(&inner, false);
+    let mut options = claim_options(&wallet);
+    options.timeout = Duration::from_millis(200);
+    let claim = client.claim_evm_with_wallet("test", &wallet, options, vec![]);
+    let release = async {
+        gate.entered.notified().await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        gate.release.add_permits(1);
+    };
+    let (claimed, ()) = tokio::join!(claim, release);
+    // The receipt wait gets whatever budget is left, which may be none.
+    assert!(
+        matches!(&claimed, Ok(_) | Err(Error::Timeout(_))),
+        "{claimed:?}"
+    );
+    assert_eq!(gate.recorded(), Some(B256::repeat_byte(99).to_string()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_store_that_never_records_the_hash_frees_the_claim_lock_after_the_wait() {
+    let (_, wallet, inner) = setup(true);
+    let (client, gate) = HashGate::client(&inner, false);
+    let mut options = claim_options(&wallet);
+    options.timeout = Duration::from_secs(1);
+    let started = tokio::time::Instant::now();
+    let claimed = tokio::time::timeout(
+        Duration::from_secs(120),
+        client.claim_evm_with_wallet("test", &wallet, options, vec![]),
+    )
+    .await
+    .expect("the claim waited on the store for ever");
+    let hash = B256::repeat_byte(99).to_string();
+    assert!(
+        matches!(&claimed, Err(Error::Storage(message))
+            if message.contains(&hash)
+                && message.contains("did not answer")
+                && message.contains("attach_evm_claim_transaction")),
+        "{claimed:?}"
+    );
+    // The floor, not the one-second timeout, bounds the wait for the record.
+    assert!(started.elapsed() >= super::RECORD_WAIT);
+    the_late_write_lands(&client, &gate, B256::repeat_byte(99)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_record_waits_out_what_is_left_of_a_longer_operation_budget() {
+    let (_, wallet, inner) = setup(true);
+    let (client, gate) = HashGate::client(&inner, false);
+    let mut options = claim_options(&wallet);
+    options.timeout = Duration::from_secs(60);
+    let release = async {
+        gate.entered.notified().await;
+        tokio::time::sleep(Duration::from_secs(45)).await;
+        gate.release.add_permits(1);
+    };
+    let (claimed, ()) = tokio::join!(
+        client.claim_evm_with_wallet("test", &wallet, options, vec![]),
+        release
+    );
+    claimed.unwrap();
+    assert_eq!(gate.recorded(), Some(B256::repeat_byte(99).to_string()));
+}
+
+#[tokio::test]
+async fn a_dropped_claim_still_records_the_hash_it_broadcast() {
+    let (_, wallet, inner) = setup(true);
+    let (client, gate) = HashGate::client(&inner, false);
+    tokio::select! {
+        _ = client.claim_evm_with_wallet("test", &wallet, claim_options(&wallet), vec![]) => {
+            panic!("the held write let the claim finish")
+        }
+        () = gate.entered.notified() => {}
+    }
+    assert_eq!(gate.recorded(), None);
+    // A retry must not read the swap before the hash lands.
+    assert!(client.evm_execution.try_lock().is_err());
+    gate.release.add_permits(1);
+    wait_recorded(&gate).await;
+    tokio::task::yield_now().await;
+    assert!(client.evm_execution.try_lock().is_ok());
+    assert_eq!(gate.recorded(), Some(B256::repeat_byte(99).to_string()));
+}
+
+/// Funding of an empty record through `gate`, whose wallet mines
+/// `wallet.funding_hash`. A `replaced` funding broadcast [`REPLACED_FUNDING`].
+async fn gated_funding(
+    fail: bool,
+    replaced: bool,
+) -> (
+    Client,
+    Arc<HashGate>,
+    Wallet,
+    wiremock::MockServer,
+    FundingOptions,
+) {
+    use crate::aa::abi::Call;
+    use alloy::sol_types::SolValue;
+    use wiremock::Mock;
+    use wiremock::ResponseTemplate;
+    use wiremock::matchers::path;
+    let (_, wallet, fixture) = setup(false);
+    let response = fixture.get_swap("test").unwrap().unwrap().response;
+    let inner = Arc::new(InMemorySwapStorage::new());
+    inner
+        .store_swap(StoredSwap::new(0, response, SwapMetadata::default()).unwrap())
+        .unwrap();
+    let h = &wallet.htlc;
+    let server = wiremock::MockServer::start().await;
+    Mock::given(path("/swap/test/swap-and-lock-calldata-permit2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "coordinator_address": wallet.coordinator,
+            "permit2_address": crate::aa::permit2::PERMIT2_ADDRESS,
+            "source_token_address": h.token,
+            "source_amount": h.amount.to_string(),
+            "lock_token_address": h.token,
+            "preimage_hash": h.hash_lock,
+            "claim_address": h.claimer,
+            "timelock": h.timelock,
+            "calls": [],
+            "calls_hash": alloy::primitives::keccak256(Vec::<Call>::new().abi_encode()),
+        })))
+        .mount(&server)
+        .await;
+    let sent = if replaced {
+        REPLACED_FUNDING
+    } else {
+        wallet.funding_hash
+    };
+    wallet.next_hashes.lock().unwrap().push(sent);
+    let options = FundingOptions {
+        coordinator: wallet.coordinator,
+        htlc: h.address,
+        lock_token: h.token,
+        max_source_amount: h.amount,
+        allowed_call_targets: vec![],
+        timeout: Duration::from_secs(1),
+    };
+    let (client, gate) = HashGate::gating(
+        &inner,
+        fail,
+        |metadata| &metadata.evm_fund_txid,
+        Some(server.uri()),
+    );
+    (client, gate, wallet, server, options)
+}
+
+const REPLACED_FUNDING: B256 = B256::repeat_byte(0x77);
+
+/// Waits for the held write to land once the gate lets it through.
+async fn wait_recorded(gate: &HashGate) {
+    let recorded = async {
+        while gate.recorded().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(2), recorded)
+        .await
+        .expect("the hash was never recorded");
+}
+
+/// After the record wait ran out: the lock is free, and the write the caller
+/// gave up on still lands once the store answers.
+async fn the_late_write_lands(client: &Client, gate: &HashGate, hash: B256) {
+    drop(
+        tokio::time::timeout(Duration::from_secs(1), client.evm_execution.lock())
+            .await
+            .expect("the wait ran out but the lock is still held"),
+    );
+    assert_eq!(gate.recorded(), None);
+    gate.release.add_permits(1);
+    wait_recorded(gate).await;
+    assert_eq!(gate.recorded(), Some(hash.to_string()));
+}
+
+fn names_the_unrecorded(result: &Result<EvmReceipt>, hash: B256, attach: &str, cause: &str) {
+    assert!(
+        matches!(result, Err(Error::Storage(message))
+            if message.contains(&hash.to_string())
+                && message.contains(attach)
+                && message.contains(cause)),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_broadcast_funding_the_store_cannot_record_is_named_in_the_error() {
+    let (client, gate, wallet, _server, options) = gated_funding(true, false).await;
+    let funded = client
+        .fund_swap_with_wallet("test", &Replacing(&wallet), options)
+        .await;
+    names_the_unrecorded(
+        &funded,
+        wallet.funding_hash,
+        "attach_evm_funding_transaction",
+        "disk full",
+    );
+    assert_eq!(gate.recorded(), None);
+}
+
+#[tokio::test]
+async fn a_store_that_never_records_the_funding_hash_frees_the_lock_after_the_wait() {
+    let (client, gate, wallet, _server, options) = gated_funding(false, false).await;
+    let started = tokio::time::Instant::now();
+    let replacing = Replacing(&wallet);
+    let funding = client.fund_swap_with_wallet("test", &replacing, options);
+    tokio::pin!(funding);
+    tokio::select! {
+        _ = &mut funding => panic!("the held write let the funding finish"),
+        () = gate.entered.notified() => {}
+    }
+    // The mock API needs real time; the record wait does not.
+    tokio::time::pause();
+    let funded = tokio::time::timeout(Duration::from_secs(120), funding)
+        .await
+        .expect("the funding waited on the store for ever");
+    names_the_unrecorded(
+        &funded,
+        wallet.funding_hash,
+        "attach_evm_funding_transaction",
+        "did not answer",
+    );
+    assert!(started.elapsed() >= super::RECORD_WAIT);
+    the_late_write_lands(&client, &gate, wallet.funding_hash).await;
+}
+
+#[tokio::test]
+async fn a_replacement_funding_the_store_cannot_record_is_named_in_the_error() {
+    let (client, gate, wallet, _server, options) = gated_funding(true, true).await;
+    *gate.fail_only.lock().unwrap() = Some(wallet.funding_hash.to_string());
+    gate.release.add_permits(1);
+    let funded = client
+        .fund_swap_with_wallet("test", &Replacing(&wallet), options)
+        .await;
+    assert!(
+        matches!(&funded, Err(Error::Storage(message))
+            if message.contains(&wallet.funding_hash.to_string())
+                && message.contains(&format!("which replaced {REPLACED_FUNDING}"))
+                && message.contains("disk full")),
+        "{funded:?}"
+    );
+    assert_eq!(gate.recorded(), Some(REPLACED_FUNDING.to_string()));
+}
+
+#[tokio::test]
+async fn a_replacement_record_held_past_the_deadline_still_lands() {
+    let (client, gate, wallet, _server, options) = gated_funding(false, true).await;
+    gate.release.add_permits(1);
+    let replacing = Replacing(&wallet);
+    let funding = client.fund_swap_with_wallet("test", &replacing, options);
+    tokio::pin!(funding);
+    for _ in 0..2 {
+        tokio::select! {
+            _ = &mut funding => panic!("the held replacement write let the funding finish"),
+            () = gate.entered.notified() => {}
+        }
+    }
+    // The mock API needs real time; holding the write does not.
+    tokio::time::pause();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    gate.release.add_permits(1);
+    let receipt = tokio::time::timeout(Duration::from_secs(120), funding)
+        .await
+        .expect("the funding waited on the store for ever")
+        .unwrap();
+    assert_eq!(receipt.transaction_hash, wallet.funding_hash);
+    assert_eq!(gate.recorded(), Some(wallet.funding_hash.to_string()));
+}
+
+#[tokio::test]
+async fn a_dropped_funding_still_records_the_hash_it_broadcast() {
+    let (client, gate, wallet, _server, options) = gated_funding(false, false).await;
+    let replacing = Replacing(&wallet);
+    tokio::select! {
+        _ = client.fund_swap_with_wallet("test", &replacing, options) => {
+            panic!("the held write let the funding finish")
+        }
+        () = gate.entered.notified() => {}
+    }
+    assert!(client.evm_execution.try_lock().is_err());
+    gate.release.add_permits(1);
+    wait_recorded(&gate).await;
+    tokio::task::yield_now().await;
+    assert!(client.evm_execution.try_lock().is_ok());
+    assert_eq!(gate.recorded(), Some(wallet.funding_hash.to_string()));
+}
+
+fn gated_refund(fail: bool) -> (Client, Arc<HashGate>, Wallet, RefundOptions) {
+    let (_, wallet, inner) = setup(false);
+    let (client, gate) = HashGate::gating(&inner, fail, |metadata| &metadata.evm_refund_txid, None);
+    wallet.now.store(wallet.htlc.timelock, Ordering::Relaxed);
+    let mut options = refund_options(&wallet);
+    options.timeout = Duration::from_secs(1);
+    (client, gate, wallet, options)
+}
+
+#[tokio::test]
+async fn a_broadcast_refund_the_store_cannot_record_is_named_in_the_error() {
+    let (client, gate, wallet, options) = gated_refund(true);
+    let refunded = client
+        .refund_evm_with_wallet("test", &wallet, options)
+        .await;
+    names_the_unrecorded(
+        &refunded,
+        B256::repeat_byte(99),
+        "attach_evm_refund_transaction",
+        "disk full",
+    );
+    assert_eq!(gate.recorded(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_store_that_never_records_the_refund_hash_frees_the_lock_after_the_wait() {
+    let (client, gate, wallet, options) = gated_refund(false);
+    let started = tokio::time::Instant::now();
+    let refunded = tokio::time::timeout(
+        Duration::from_secs(120),
+        client.refund_evm_with_wallet("test", &wallet, options),
+    )
+    .await
+    .expect("the refund waited on the store for ever");
+    names_the_unrecorded(
+        &refunded,
+        B256::repeat_byte(99),
+        "attach_evm_refund_transaction",
+        "did not answer",
+    );
+    assert!(started.elapsed() >= super::RECORD_WAIT);
+    the_late_write_lands(&client, &gate, B256::repeat_byte(99)).await;
+}
+
+#[tokio::test]
+async fn a_dropped_refund_still_records_the_hash_it_broadcast() {
+    let (client, gate, wallet, options) = gated_refund(false);
+    tokio::select! {
+        _ = client.refund_evm_with_wallet("test", &wallet, options) => {
+            panic!("the held write let the refund finish")
+        }
+        () = gate.entered.notified() => {}
+    }
+    assert!(client.evm_execution.try_lock().is_err());
+    gate.release.add_permits(1);
+    wait_recorded(&gate).await;
+    tokio::task::yield_now().await;
+    assert!(client.evm_execution.try_lock().is_ok());
+    assert_eq!(gate.recorded(), Some(B256::repeat_byte(99).to_string()));
+}
+
+#[tokio::test]
+async fn an_unrecorded_gasless_claim_without_a_hash_says_what_to_wait_for() {
+    use alloy::primitives::keccak256;
+    use alloy::sol_types::SolValue;
+    use wiremock::Mock;
+    use wiremock::MockServer;
+    use wiremock::ResponseTemplate;
+    use wiremock::matchers::method;
+    use wiremock::matchers::path;
+    let (_, wallet, inner) = setup(true);
+    let server = MockServer::start().await;
+    let calls: Vec<crate::aa::abi::Call> = vec![];
+    Mock::given(path("/swap/test/redeem-and-swap-calldata"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "min_amount_out": "100000",
+            "gasless_fee_sats": 0,
+            "calls_hash": keccak256(calls.abi_encode()),
+            "dex_calldata": null,
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/swap/test/claim-gasless"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": "test", "tx_hash": "", "message": "accepted"})),
+        )
+        .mount(&server)
+        .await;
+    let (client, _) = HashGate::gating(
+        &inner,
+        true,
+        |metadata| &metadata.target_address,
+        Some(server.uri()),
+    );
+    let claimed = client
+        .claim_evm_gasless("test", &wallet, claim_options(&wallet))
+        .await;
+    assert!(
+        matches!(&claimed, Err(Error::Storage(message))
+            if message.contains("without a transaction hash")
+                && message.contains("wait for the server to name its claim transaction")),
+        "{claimed:?}"
+    );
+}

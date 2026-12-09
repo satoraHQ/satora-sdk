@@ -28,6 +28,34 @@ pub(crate) use web_time::SystemTime;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub(crate) use web_time::UNIX_EPOCH;
 
+/// One operation's time budget, spent across more than one bounded step.
+#[cfg(feature = "gasless")]
+pub(crate) struct Deadline(Option<Monotonic>);
+
+#[cfg(feature = "gasless")]
+impl Deadline {
+    pub(crate) fn after(timeout: std::time::Duration) -> Self {
+        Self(Monotonic::now().checked_add(timeout))
+    }
+
+    /// What is left of the budget; `Duration::MAX` without one.
+    pub(crate) fn remaining(&self) -> std::time::Duration {
+        self.0.map_or(std::time::Duration::MAX, |at| {
+            at.saturating_duration_since(Monotonic::now())
+        })
+    }
+
+    /// Runs `future` within whatever is left of the budget.
+    pub(crate) async fn run<F: std::future::Future>(&self, future: F) -> Result<F::Output, ()> {
+        match self.0 {
+            Some(at) => timeout(at.saturating_duration_since(Monotonic::now()), future)
+                .await
+                .map_err(|_| ()),
+            None => Ok(future.await),
+        }
+    }
+}
+
 /// Bounds the Fetch abort timer to the range accepted by JavaScript.
 #[cfg(feature = "gasless")]
 pub(crate) fn http_timeout(duration: std::time::Duration) -> std::time::Duration {

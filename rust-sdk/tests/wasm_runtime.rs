@@ -432,18 +432,21 @@ mod funding {
             .await
             .unwrap();
         store.fail_next_funding_hash.set(true);
-        assert!(matches!(
-            client
-                .fund_swap_with_wallet(id, &wallet, options.clone())
-                .await,
-            Err(Error::Storage(_))
-        ));
+        let hash = B256::repeat_byte(0xaa);
+        let unrecorded = client
+            .fund_swap_with_wallet(id, &wallet, options.clone())
+            .await;
+        assert!(
+            matches!(&unrecorded, Err(Error::Storage(message))
+                if message.contains(&hash.to_string())
+                    && message.contains("attach_evm_funding_transaction")),
+            "{unrecorded:?}"
+        );
         assert_eq!(wallet.sends.get(), 1);
         assert!(matches!(
             client.fund_swap_with_wallet(id, &wallet, options).await,
             Err(Error::UnresolvedFunding(_))
         ));
-        let hash = B256::repeat_byte(0xaa);
         client
             .attach_evm_funding_transaction(id, hash)
             .await

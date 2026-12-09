@@ -377,5 +377,88 @@ impl EvmContext {
     }
 }
 
+/// How long recording a broadcast may hold the execution lock when the
+/// operation's own deadline leaves less.
+const RECORD_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+impl crate::Client {
+    /// Records a submission this client just made, under `execution`, and
+    /// returns that guard unless the wait ran out first. The wait is the longer
+    /// of what is left of `deadline` and [`RECORD_WAIT`]: the submission cannot
+    /// be recalled, so the operation's timeout must not cut its record short,
+    /// but a store that never answers must not hold the lock forever. On native
+    /// an async store writes in its own Tokio task, which a dropped caller
+    /// cannot cancel and which keeps the lock until the write commits or the
+    /// wait runs out. Sync stores, and async stores on WASM, write inline under
+    /// the same wait, which on native needs a Tokio runtime as the HTTP client
+    /// does. A failure names the submission and how to record it.
+    pub(crate) async fn record_broadcast(
+        &self,
+        id: &str,
+        metadata: crate::storage::SwapMetadata,
+        execution: Option<tokio::sync::OwnedMutexGuard<()>>,
+        deadline: &crate::runtime::Deadline,
+        submission: &str,
+        recover: &str,
+    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>> {
+        crate::logging::sdk_log!(
+            self.log.clone().swap_id(id),
+            Info,
+            "evm.submission.broadcast",
+            "EVM submission made",
+            "submission" => submission
+        );
+        let wait = deadline.remaining().max(RECORD_WAIT);
+        self.write_broadcast(id, metadata, execution, wait)
+            .await
+            .map_err(|error| {
+                Error::Storage(format!(
+                    "{submission}, but its record failed ({error}); {recover}"
+                ))
+            })
+    }
+
+    async fn write_broadcast(
+        &self,
+        id: &str,
+        metadata: crate::storage::SwapMetadata,
+        execution: Option<tokio::sync::OwnedMutexGuard<()>>,
+        wait: std::time::Duration,
+    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>> {
+        let unanswered = || Error::Storage(format!("the store did not answer within {wait:?}"));
+        #[cfg(not(target_family = "wasm"))]
+        if let crate::storage::ClientStorage::Async(store) = &self.storage
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let (store, id) = (store.clone(), id.to_owned());
+            let task = runtime.spawn(async move {
+                let mut execution = execution;
+                let mut write = store.update_metadata(&id, metadata);
+                let written = tokio::select! {
+                    // A write that is done when the wait runs out still counts.
+                    biased;
+                    written = &mut write => written,
+                    () = crate::runtime::sleep(wait) => {
+                        // The caller has given up by now; free the lock and let
+                        // the write land whenever the store answers.
+                        execution = None;
+                        write.await
+                    }
+                };
+                (written, execution)
+            });
+            return match crate::runtime::timeout(wait, task).await {
+                Ok(Ok((written, execution))) => written.map(|()| execution),
+                Ok(Err(error)) => Err(Error::Storage(format!("storage task failed: {error}"))),
+                Err(_) => Err(unanswered()),
+            };
+        }
+        crate::runtime::timeout(wait, self.update_swap_metadata_async(id, metadata))
+            .await
+            .map_err(|_| unanswered())??;
+        Ok(execution)
+    }
+}
+
 #[cfg(test)]
 mod tests;
