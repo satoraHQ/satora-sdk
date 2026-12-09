@@ -2139,6 +2139,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refreshing_an_unknown_swap_fails_before_any_request() {
+        // An unreachable server would surface as Transport, which callers treat
+        // as an outcome to repeat rather than a swap this wallet never had.
+        let client = Client::new("http://127.0.0.1:1").unwrap();
+        let refreshed = client.refresh_swap("missing").await;
+        assert!(
+            matches!(&refreshed, Err(Error::Storage(message)) if message == "swap key index not found"),
+            "{refreshed:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn wallet_spends_take_one_lock_shared_by_clones() {
         let client = Client::new("http://127.0.0.1:1").unwrap();
         waits_for_the_wallet_lock(&client, client.arkade_send("tark1", 1_000)).await;
