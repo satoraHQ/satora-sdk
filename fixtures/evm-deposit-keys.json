@@ -1,0 +1,18 @@
+{
+  "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+  "walletEvmAddress": "0x9858effd232b4033e47d90003d41ec34ecaeda94",
+  "swaps": [
+    {
+      "keyIndex": 0,
+      "swapSecretKey": "59ae1e9a16581671166846b1ddd1a74d16d9d2c551e99d9eb02e019a82693932",
+      "swapKeyEvmAddress": "0x546e3650cb3794acb34dff0d33047c7e3f688673",
+      "perSwapEvmAddress": "0x1438be43bc5d94edbf80ae2bc125cfa8cb15ac43"
+    },
+    {
+      "keyIndex": 7,
+      "swapSecretKey": "a2eace13f0c71ebd3db52079c79c979781618f362b0b84ac47d951759dc81b4d",
+      "swapKeyEvmAddress": "0x7dad835be65a9e663637c7b628a7458a092a9b7d",
+      "perSwapEvmAddress": "0x149789135b89f699a9e064cd4946d039aefcba03"
+    }
+  ]
+}

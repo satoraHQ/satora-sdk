@@ -273,6 +273,22 @@ export class Signer {
   }
 
   /**
+   * The Rust SDK's per-swap EVM deposit key at
+   * `m/83696968'/121923'/{index}'/60'`. This SDK never deposits with it, but
+   * recognises it so a swap the Rust SDK created can be refunded and
+   * recovered here.
+   */
+  deriveRustSwapEvmKey(index: number): { secretKey: Uint8Array } {
+    const derived = this.#master.derive(
+      `m/${SIGNING_PREFIX}'/${LSW_IDENTIFIER}'/${index}'/60'`,
+    );
+    if (!derived.privateKey) {
+      throw new Error("Failed to derive EVM key");
+    }
+    return { secretKey: derived.privateKey };
+  }
+
+  /**
    * Derive a deterministic Nostr private key from the mnemonic.
    *
    * Uses the NIP-06 derivation path: `m/44'/1237'/account'/0/0`

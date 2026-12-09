@@ -602,6 +602,17 @@ function withDeadline<T>(
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
 }
 
+/** A key index the swap derivation path can take (`{index}'`). */
+function isHardenedIndex(index: number): boolean {
+  return Number.isSafeInteger(index) && index >= 0 && index < 0x80000000;
+}
+
+function sameEvmKey(a: string, b: string): boolean {
+  return (
+    a.replace(/^0x/, "").toLowerCase() === b.replace(/^0x/, "").toLowerCase()
+  );
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -2200,6 +2211,21 @@ export class Client {
    */
   #getEvmSigningKey(): string {
     return bytesToHex(this.#signer.deriveEvmKey().secretKey);
+  }
+
+  /** The Rust SDK's per-swap deposit key at a valid index, else none. */
+  #rustSwapEvmKeys(index: number): string[] {
+    if (!isHardenedIndex(index)) return [];
+    return [bytesToHex(this.#signer.deriveRustSwapEvmKey(index).secretKey)];
+  }
+
+  /** Every SDK per-swap deposit key derived at `index`, TypeScript first. */
+  #swapEvmKeysAt(index: number): string[] {
+    if (!isHardenedIndex(index)) return [];
+    return [
+      bytesToHex(this.deriveSwapParamsAtIndex(index).secretKey),
+      ...this.#rustSwapEvmKeys(index),
+    ];
   }
 
   /**
@@ -6320,6 +6346,10 @@ export class Client {
     const sdkAddresses = uniqueAddresses([
       this.getEvmAddress(),
       stored.secretKey ? deriveEvmAddress(stored.secretKey) : undefined,
+      stored.evmDepositorSecretKey
+        ? deriveEvmAddress(stored.evmDepositorSecretKey)
+        : undefined,
+      ...this.#rustSwapEvmKeys(stored.keyIndex).map(deriveEvmAddress),
     ]);
     const expectedDepositors = uniqueAddresses([
       signer?.address,
@@ -11203,15 +11233,14 @@ export class Client {
   }
 
   /**
-   * Get the ephemeral depositor key for a gasless swap funded swap.
+   * Get the SDK-owned deposit key of a swap.
    *
-   * Returns the private key and derived EVM address of the ephemeral
-   * depositor used in a gasless swap. Use this to build a wallet/signer
-   * for recovering stuck funds via {@link recoverGaslessFunds}.
-   *
-   * The key is deterministically derived from the user's mnemonic and
-   * the swap's key index, so it can be re-derived even if local storage
-   * is rebuilt from the mnemonic.
+   * New deposits use the swap's derived key. A continuation or a retry keeps
+   * the earlier account it reuses, older swaps can use the wallet-level
+   * shared key, and swaps created by the Rust SDK use its per-swap key. Seed
+   * recovery rediscovers those links; full backups retain them. A deposit
+   * from an external wallet needs that wallet's signer instead. Use the
+   * result to build a signer for {@link recoverGaslessFunds}.
    *
    * @param swapId - The UUID of the swap
    * @returns The depositor's private key (hex) and EVM address
@@ -11241,23 +11270,25 @@ export class Client {
       storedSwap.evmFundingTerms?.depositor ?? response.client_evm_address
     )?.toLowerCase();
     const sharedKey = this.#getEvmSigningKey();
-    const indexedKey =
+    const ownKeys = [
+      storedSwap.secretKey,
+      ...this.#rustSwapEvmKeys(storedSwap.keyIndex),
+    ];
+    const indexedKeys =
       storedSwap.evmDepositorKeyIndex !== undefined
-        ? bytesToHex(
-            this.deriveSwapParamsAtIndex(storedSwap.evmDepositorKeyIndex)
-              .secretKey,
-          )
-        : undefined;
+        ? this.#swapEvmKeysAt(storedSwap.evmDepositorKeyIndex)
+        : [];
     // This swap's key, an explicitly retained continuation key, or the shared
     // wallet key. For older non-gasless records the advertised address may be
     // the external wallet while Permit2 funding used the shared SDK key, so
-    // those keep falling back to it rather than guessing a new key.
+    // those keep falling back to it rather than guessing a new key. The Rust
+    // SDK's per-swap keys are matched so its swaps can be recovered here.
     const candidates = [
-      storedSwap.secretKey,
+      ...ownKeys,
       ...(storedSwap.evmDepositorSecretKey
         ? [storedSwap.evmDepositorSecretKey]
         : []),
-      ...(indexedKey ? [indexedKey] : []),
+      ...indexedKeys,
       sharedKey,
     ];
     const matched = depositor
@@ -11282,15 +11313,11 @@ export class Client {
     return {
       privateKey,
       address,
-      keyIndex:
-        deriveEvmAddress(storedSwap.secretKey).toLowerCase() ===
-        address.toLowerCase()
-          ? storedSwap.keyIndex
-          : indexedKey &&
-              deriveEvmAddress(indexedKey).toLowerCase() ===
-                address.toLowerCase()
-            ? storedSwap.evmDepositorKeyIndex
-            : undefined,
+      keyIndex: ownKeys.some((key) => sameEvmKey(key, evmKey))
+        ? storedSwap.keyIndex
+        : indexedKeys.some((key) => sameEvmKey(key, evmKey))
+          ? storedSwap.evmDepositorKeyIndex
+          : undefined,
     };
   }
 

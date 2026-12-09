@@ -40,6 +40,7 @@ import {
   USDC,
   WBTC,
 } from "./evm-funding-fixture.js";
+import vectors from "./fixtures/evm-deposit-keys.js";
 
 const swapCreatedAbi = parseAbiItem(
   "event SwapCreated(bytes32 indexed preimageHash, address indexed refundAddress, address indexed claimAddress, address token, uint256 amount, uint256 timelock, bytes32 key)",
@@ -629,6 +630,33 @@ describe("refundSwap for an EVM-sourced swap", () => {
     expect(result.message).toMatch(
       /pays the refund to .*gasless key.*recoverGaslessFunds/,
     );
+  });
+
+  it.each([
+    "a continuation's retained key",
+    "the Rust SDK's per-swap key",
+  ])("names %s as an SDK recipient", async (owner) => {
+    serverGone();
+    const storage = new InMemorySwapStorage();
+    const client = await Client.builder()
+      .withMnemonic(vectors.mnemonic)
+      .withSwapStorage(storage)
+      .build();
+    const [rust] = vectors.swaps.filter((swap) => swap.keyIndex === 7);
+    const retained = "07".repeat(32);
+    const recipient =
+      owner === "the Rust SDK's per-swap key"
+        ? rust.perSwapEvmAddress
+        : deriveEvmAddress(retained).toLowerCase();
+    await storage.store(
+      storedSwap({ keyIndex: 7, evmDepositorSecretKey: retained }),
+    );
+    const result = await client.refundSwap(SWAP_ID, {
+      signer: signerWith({ deposit: recipient }),
+    });
+    expect(result.success).toBe(true);
+    expect(result.evmRefundData?.recipient).toBe(recipient);
+    expect(result.message).toMatch(/gasless key.*recoverGaslessFunds/);
   });
 
   it("accepts the legacy per-swap key and the server's recorded depositor", async () => {
