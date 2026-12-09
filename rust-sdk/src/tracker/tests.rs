@@ -1928,3 +1928,33 @@ async fn a_manager_serves_the_trackers_of_one_client() {
         Err(error) if error.to_string().contains("another client")
     ));
 }
+
+#[tokio::test]
+async fn a_client_with_async_storage_is_refused_before_tracking_starts() {
+    let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    let wallet_id = crate::Signer::from_mnemonic(mnemonic)
+        .unwrap()
+        .derive_user_id_xpub()
+        .unwrap()
+        .to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::AsyncSqliteSwapStorage::open(dir.path().join("swaps.sqlite"), wallet_id)
+        .await
+        .unwrap();
+    let client = Client::builder()
+        .mnemonic(mnemonic)
+        .async_storage(Arc::new(store))
+        .build()
+        .unwrap();
+    let reader = Arc::new(Reader(
+        Mutex::new((HtlcState::Absent, HtlcState::Absent, 50)),
+        AtomicBool::new(false),
+    ));
+    let manager = ContractManager::new(reader, ManagerOptions::default()).unwrap();
+    let tracker = SwapTracker::new(client, manager, TrackerOptions::default(), None);
+    assert!(
+        matches!(&tracker, Err(Error::Storage(message)) if message == "the tracker needs synchronous swap storage"),
+        "{:?}",
+        tracker.err()
+    );
+}

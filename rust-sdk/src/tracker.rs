@@ -225,6 +225,13 @@ impl SwapTracker {
         options: TrackerOptions,
         executor: Option<Arc<dyn ActionExecutor>>,
     ) -> Result<Self> {
+        // Restores and saves go through the synchronous store, so an async
+        // store would otherwise fail on the first sweep instead of here.
+        if client.storage.is_async() {
+            return Err(Error::Storage(
+                "the tracker needs synchronous swap storage".into(),
+            ));
+        }
         if options.max_swaps == 0
             || options.max_swaps > 32768
             || options.concurrency == 0

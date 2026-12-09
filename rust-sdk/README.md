@@ -120,7 +120,8 @@ claims, and refunds also await the execution journal. Use
 Tracker, Arkade, bridge execution, gasless deposit funding, sponsored
 UserOperation claims, Lightning invoice replacement, EVM deposit recovery,
 refund continuation, and contract references still require synchronous
-storage. WASM client and builder values stay on the JS thread.
+storage, and `SwapTracker::new` refuses a client with an async store. WASM
+client and builder values stay on the JS thread.
 
 If an EVM-source swap is recovered without a local record, treat its funding
 as unresolved. Attach a known transaction hash and verify its receipt, or
