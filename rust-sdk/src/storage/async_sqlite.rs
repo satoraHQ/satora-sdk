@@ -148,8 +148,26 @@ mod tests {
             .derive_user_id_xpub()
             .unwrap()
             .to_string();
-        let legacy = SqliteSwapStorage::open(&path, &wallet_id).unwrap();
-        legacy.put_swap_key_index(id, index).unwrap();
+        // The schema from before full records were stored: indices only.
+        let legacy = rusqlite::Connection::open(&path).unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE sdk_key_indices(wallet_id TEXT PRIMARY KEY, next_index INTEGER);
+                CREATE TABLE sdk_swap_keys(wallet_id TEXT, swap_id TEXT, key_index INTEGER, PRIMARY KEY(wallet_id, swap_id));",
+            )
+            .unwrap();
+        legacy
+            .execute(
+                "INSERT INTO sdk_key_indices VALUES (?1, ?2)",
+                rusqlite::params![wallet_id, index + 1],
+            )
+            .unwrap();
+        legacy
+            .execute(
+                "INSERT INTO sdk_swap_keys VALUES (?1, ?2, ?3)",
+                rusqlite::params![wallet_id, id, index],
+            )
+            .unwrap();
         drop(legacy);
 
         let server = wiremock::MockServer::start().await;
@@ -163,7 +181,7 @@ mod tests {
         let client = crate::Client::builder()
             .base_url(server.uri())
             .mnemonic(mnemonic)
-            .async_storage(Arc::new(store))
+            .async_storage(Arc::new(store.clone()))
             .build()
             .unwrap();
         assert!(client.get_stored_swap_async(id).await.unwrap().is_none());
@@ -171,5 +189,43 @@ mod tests {
         let record = client.get_stored_swap_async(id).await.unwrap().unwrap();
         assert_eq!(record.key_index, index);
         assert_eq!(record.metadata.evm_fund_started, Some(true));
+        assert_eq!(store.next_key_index().await.unwrap(), index + 1);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_write_still_runs_before_the_next_operation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("swaps.sqlite");
+        let store = AsyncSqliteSwapStorage::open(&path, "wallet").await.unwrap();
+        let responses: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/swap-responses.json")).unwrap();
+        let record = StoredSwap::new(
+            0,
+            serde_json::from_value(responses["evm_to_lightning"].clone()).unwrap(),
+            SwapMetadata::default(),
+        )
+        .unwrap();
+        let id = record.response.id().to_owned();
+        // Another connection holds the write lock, so the write below waits in
+        // SQLite's busy handler after its caller has given up on it.
+        let blocker = rusqlite::Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let abandoned = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            store.store_swap(record.clone()),
+        )
+        .await;
+        assert!(abandoned.is_err());
+        // One connection already serializes the two, so only the order lock
+        // shows whether the read would be issued before the abandoned write.
+        assert!(store.order.try_lock().is_err());
+        let read = tokio::spawn({
+            let store = store.clone();
+            async move { store.get_swap(&id).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!read.is_finished());
+        blocker.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(read.await.unwrap().unwrap(), Some(record));
     }
 }

@@ -7449,6 +7449,32 @@ async fn a_dropped_claim_still_records_the_hash_it_broadcast() {
     assert_eq!(gate.recorded(), Some(B256::repeat_byte(99).to_string()));
 }
 
+#[tokio::test]
+async fn a_refund_through_async_storage_records_its_hash() {
+    let (_, wallet, inner) = setup(false);
+    let (client, _) = HashGate::client(&inner, false);
+    wallet.now.store(wallet.htlc.timelock, Ordering::Relaxed);
+    let receipt = client
+        .refund_evm_with_wallet(
+            "test",
+            &wallet,
+            RefundOptions {
+                htlc: wallet.htlc.address,
+                lock_token: wallet.htlc.token,
+                coordinator: Some(wallet.coordinator),
+                timeout: Duration::from_secs(10),
+            },
+        )
+        .await
+        .unwrap();
+    let metadata = inner.get_swap("test").unwrap().unwrap().metadata;
+    assert_eq!(metadata.evm_refund_started, Some(true));
+    assert_eq!(
+        metadata.evm_refund_txid,
+        Some(receipt.transaction_hash.to_string())
+    );
+}
+
 /// Funding of an empty record through `gate`, whose wallet mines
 /// `wallet.funding_hash`. A `replaced` funding broadcast [`REPLACED_FUNDING`].
 async fn gated_funding(
