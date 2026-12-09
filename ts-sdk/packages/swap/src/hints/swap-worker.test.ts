@@ -152,9 +152,12 @@ describe("SwapWorker", () => {
     expect(execute).toHaveBeenCalledWith("s1", "claim", acts("claim"));
   });
 
-  it("hands a claim that needs the user's wallet over once, without retrying", async () => {
-    const walletRequired = Object.assign(new Error("needs wallet"), {
-      name: "WalletClaimRequiredError",
+  it.each([
+    "WalletClaimRequiredError",
+    "ClaimAddressNotControlledError",
+  ])("hands a claim the user must sign over once, without retrying (%s)", async (name) => {
+    const walletRequired = Object.assign(new Error("needs the user"), {
+      name,
     });
     const execute = vi.fn(async () => {
       throw walletRequired;

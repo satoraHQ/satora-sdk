@@ -182,6 +182,7 @@ import {
   type SdkLogger,
 } from "./logging.js";
 import { PROTOCOL_HEADERS } from "./protocol.js";
+import { ClaimAddressNotControlledError } from "./redeem/claim-address.js";
 import { nativeHtlcKind } from "./redeem/gasless.js";
 import {
   buildArkadeClaim,
@@ -2331,27 +2332,28 @@ export class Client {
   }
 
   /**
-   * Select the SDK-controlled EVM key that signs and publishes the claim of
-   * an inbound (BTC / Arkade / Lightning → EVM) swap.
-   *
-   * New swaps are created with the per-swap key as `claiming_address`, so
-   * the sponsored claim's EIP-7702 delegation never lands on the wallet-level
-   * deposit address. Swaps created before that still carry the wallet-level
-   * address and keep claiming with it.
+   * The SDK key that signs the claim of an inbound (BTC / Arkade / Lightning /
+   * Spark → EVM) swap: the one whose address is the recorded claim address.
+   * That is the swap key, the Rust SDK's per-swap key, or for swaps created
+   * before per-swap claim keys the wallet-level key. Any other key would send
+   * the preimage with a claim the server rejects, so none is guessed.
    */
   #getClaimEvmSigningKey(storedSwap: StoredSwap): string {
-    const swapKey = storedSwap.secretKey;
-    const clientAddress = (
-      storedSwap.response as { client_evm_address?: string }
-    ).client_evm_address?.toLowerCase();
-    if (
-      swapKey &&
-      clientAddress &&
-      clientAddress === deriveEvmAddress(swapKey).toLowerCase()
-    ) {
-      return swapKey;
-    }
-    return this.#getEvmSigningKey();
+    const response = storedSwap.response as {
+      client_evm_address?: string;
+      evm_chain_id: number;
+    };
+    const claimAddress = response.client_evm_address?.toLowerCase();
+    const key = [
+      storedSwap.secretKey,
+      ...this.#rustSwapEvmKeys(storedSwap.keyIndex),
+      this.#getEvmSigningKey(),
+    ].find(
+      (candidate) => deriveEvmAddress(candidate).toLowerCase() === claimAddress,
+    );
+    if (!key)
+      throw new ClaimAddressNotControlledError(storedSwap.swapId, claimAddress);
+    return key;
   }
 
   async #getFundingEvmSigningKey(
@@ -4078,6 +4080,7 @@ export class Client {
       await this.getSwap(id, { updateStorage: true }).catch(() => undefined);
       return result;
     }
+    const claimKey = hexToBytes(this.#getClaimEvmSigningKey(stored));
     const cls = this.#classifyEvmClaim(swap);
     const native =
       (swap as { evm_htlc_kind?: string }).evm_htlc_kind === "native";
@@ -4099,7 +4102,7 @@ export class Client {
         });
     const result = await claimViaSigner({
       preimage: stored.preimage,
-      secretKey: hexToBytes(this.#getClaimEvmSigningKey(stored)),
+      secretKey: claimKey,
       swap,
       destination,
       calls,
@@ -4173,6 +4176,9 @@ export class Client {
         "Rootstock RIF sponsorship is not configured. Call claimEvmWithSigner() with the payout wallet; the user pays claim gas.",
       );
     }
+    // Before any request: an unmatched claim address must not reach the
+    // bundler or the server relay with the preimage.
+    const claimKey = hexToBytes(this.#getClaimEvmSigningKey(stored));
 
     // Client-side claim via a paymaster-sponsored UserOp. Covers Arbitrum-hub
     // DEX swaps (e.g. EURe — LI.FI-only, broken on the legacy fixed-gas Uniswap
@@ -4213,7 +4219,7 @@ export class Client {
       try {
         return await claimViaUserOp({
           preimage: stored.preimage,
-          secretKey: hexToBytes(this.#getClaimEvmSigningKey(stored)),
+          secretKey: claimKey,
           swap,
           destination,
           calls,
@@ -4282,7 +4288,7 @@ export class Client {
     return gaslessClaim({
       baseUrl: this.#config.baseUrl,
       preimage: stored.preimage,
-      secretKey: hexToBytes(this.#getClaimEvmSigningKey(stored)),
+      secretKey: claimKey,
       swap,
       destination,
       dexCalldata,

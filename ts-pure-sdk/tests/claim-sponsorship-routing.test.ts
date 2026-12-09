@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GetSwapResponse } from "../src/api/client.js";
 import { computeCoordinatorCallsHash } from "../src/evm/coordinator.js";
+import { deriveEvmAddress } from "../src/evm/signing.js";
 import { Client, InMemorySwapStorage } from "../src/index.js";
 import type { GaslessSwapResponse } from "../src/redeem/gasless.js";
 import { claimViaGasless } from "../src/redeem/gasless.js";
@@ -54,6 +55,7 @@ async function fixture(
     evm_expected_sats: "10000",
     evm_refund_locktime: TIMELOCK,
     server_evm_address: SERVER,
+    client_evm_address: deriveEvmAddress("01".repeat(32)),
     target_evm_address: SIGNER_ADDRESS,
     wbtc_address: WBTC,
     target_token: { token_id: WBTC, chain: String(chainId) },

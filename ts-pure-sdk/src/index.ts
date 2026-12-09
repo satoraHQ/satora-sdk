@@ -330,6 +330,7 @@ export {
   type ArkadeClaimParams,
   type ArkadeClaimResult,
   buildArkadeClaim,
+  ClaimAddressNotControlledError,
   RIF_SMART_WALLET_INDEX,
   type RifRelayConfig,
   rifSmartWallet,

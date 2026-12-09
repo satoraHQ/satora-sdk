@@ -27,6 +27,7 @@ export {
   continueArkadeClaim,
 } from "./arkade.js";
 // Re-export utilities from ethereum module
+export { ClaimAddressNotControlledError } from "./claim-address.js";
 export { encodeClaimSwapCallData, uuidToBytes32 } from "./ethereum.js";
 // Re-export gasless claim
 export { claimViaGasless, type GaslessClaimParams } from "./gasless.js";

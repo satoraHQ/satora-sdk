@@ -108,8 +108,9 @@ export class SwapWorker {
   /** Swaps with a scheduled auto-claim retry (backoff timer + attempt count). */
   readonly #retries = new Map<string, Retry>();
   /**
-   * Swaps whose claim needs the user's wallet (RIF Relay): handed to
-   * `onActionRequired` once and not auto-run while the claim is recommended.
+   * Swaps whose claim only the user can complete (see `needsUser`): handed
+   * to `onActionRequired` once and not auto-run while the claim is
+   * recommended.
    */
   readonly #needsUser = new Set<string>();
   #unsubs: Array<() => void> = [];
@@ -239,8 +240,8 @@ export class SwapWorker {
     void execute(swapId, actionId, actions)
       .then(() => this.#cancelRetry(swapId)) // submitted — reset the attempt budget
       .catch((error) => {
-        if (needsWallet(error)) {
-          // No retry can sign for the user's wallet: hand it over now.
+        if (needsUser(error)) {
+          // No retry can sign for the user: hand it over now.
           this.#cancelRetry(swapId);
           this.#needsUser.add(swapId);
           this.#onActionRequired?.(swapId, actions);
@@ -302,9 +303,15 @@ export class SwapWorker {
 }
 
 /**
- * The claim needs the receiving wallet's signature (the SDK's
- * `WalletClaimRequiredError`); matched by name so it holds across bundles.
+ * Only the user can complete the claim: it needs the receiving wallet's
+ * signature (`WalletClaimRequiredError`), or no key of this wallet controls
+ * the claim address (`ClaimAddressNotControlledError`). Matched by name so it
+ * holds across bundles.
  */
-function needsWallet(error: unknown): boolean {
-  return error instanceof Error && error.name === "WalletClaimRequiredError";
+function needsUser(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === "WalletClaimRequiredError" ||
+      error.name === "ClaimAddressNotControlledError")
+  );
 }
