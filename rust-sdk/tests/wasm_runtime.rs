@@ -131,8 +131,11 @@ impl AsyncSwapStorage for YieldingStore {
 
 #[wasm_bindgen_test]
 async fn lightning_evm_round_trip() {
-    let base_url = option_env!("SATORA_WASM_TEST_URL")
-        .expect("run python3 tests/run_wasm.py to start the fixture API");
+    // env! would stop this file compiling without the variable, for clippy too,
+    // and .expect on option_env! trips clippy::option_env_unwrap.
+    let Some(base_url) = option_env!("SATORA_WASM_TEST_URL") else {
+        panic!("run python3 tests/run_wasm.py to start the fixture API");
+    };
     let store = Rc::new(YieldingStore::default());
     let recovery_logger = Arc::new(RecoveryLogger::default());
     let client = Client::builder()
