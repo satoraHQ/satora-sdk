@@ -10,7 +10,13 @@ use lendaswap_sdk::StoredSwap;
 use lendaswap_sdk::SwapMetadata;
 use lendaswap_sdk::SwapStorage;
 #[cfg(feature = "gasless")]
+use lendaswap_sdk::evm::EvmClaimOptions;
+#[cfg(feature = "gasless")]
 use lendaswap_sdk::evm::EvmWallet;
+#[cfg(feature = "gasless")]
+use lendaswap_sdk::evm::FundingOptions;
+#[cfg(feature = "gasless")]
+use lendaswap_sdk::evm::RefundOptions;
 use lendaswap_sdk::types::BridgeRoute;
 use lendaswap_sdk::types::EvmAsset;
 use lendaswap_sdk::types::LightningDestination;
@@ -284,4 +290,40 @@ async fn an_async_client_connects_the_depositor_of_its_evm_source_swap() {
         .unwrap()
         .to_lowercase();
     assert_eq!(wallet.address().to_string().to_lowercase(), deposit);
+}
+
+fn send<T: Send>(_: T) {}
+
+/// Compiles only while these futures are `Send`, so a host on a multi-thread
+/// runtime can spawn them with an async store behind the client.
+const _: fn(&Client) = async_store_futures_are_send;
+#[cfg(feature = "gasless")]
+const _: fn(&Client, &dyn EvmWallet, FundingOptions, EvmClaimOptions, RefundOptions) =
+    async_store_evm_futures_are_send;
+
+fn async_store_futures_are_send(client: &Client) {
+    send(client.create_swap_request(sell_request(), SwapOptions::default()));
+    send(client.refresh_swap("id"));
+    send(client.recover_swaps(None));
+    send(client.get_stored_swap_async("id"));
+    send(client.list_all_swaps_async());
+    send(client.update_swap_metadata_async("id", SwapMetadata::default()));
+    send(client.delete_swap_async("id"));
+    send(client.clear_swap_storage_async());
+}
+
+#[cfg(feature = "gasless")]
+fn async_store_evm_futures_are_send(
+    client: &Client,
+    wallet: &dyn EvmWallet,
+    funding: FundingOptions,
+    claim: EvmClaimOptions,
+    refund: RefundOptions,
+) {
+    send(client.fund_swap_with_wallet("id", wallet, funding));
+    send(client.claim_evm_with_wallet("id", wallet, claim, Vec::new()));
+    send(client.refund_evm_with_wallet("id", wallet, refund.clone()));
+    send(client.collab_refund_evm_with_wallet("id", wallet, refund));
+    send(client.depositor_wallet("id", None));
+    send(client.refund_evm_htlc("id", None, std::time::Duration::ZERO));
 }
