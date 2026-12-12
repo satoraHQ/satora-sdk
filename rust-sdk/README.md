@@ -135,11 +135,12 @@ confirm that nothing was sent before releasing the reservation.
 
 Allocate indices and merge records in atomic store transactions. Use
 `StoredSwap::merge` and `StoredSwap::merge_metadata` to preserve existing
-record invariants. Return success after the transaction commits. If the
-future is cancelled, the write may still have committed. It must not commit
-after a later operation on the store has run. Use one client and
-its clones for execution against a store. Separate clients, browser tabs, and
-devices need coordination beyond local metadata merges.
+record invariants. `update_metadata` must fail for a missing record. Return
+success after the transaction commits. If the future is cancelled, the write
+may still have committed. It must not commit after a later operation on the
+store has run. Use one client and its clones for execution against a store.
+Separate clients, browser tabs, and devices need coordination beyond local
+metadata merges.
 
 Native callers can use `AsyncSqliteSwapStorage::open` with the string form of
 `Signer::derive_user_id_xpub()` as the wallet ID, the ID `storage_path`

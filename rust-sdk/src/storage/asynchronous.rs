@@ -74,6 +74,10 @@ pub trait AsyncSwapStorage: StoragePlatform {
 
     /// Atomically merge metadata into an existing record.
     /// Use [StoredSwap::merge_metadata] within the backing store transaction.
+    /// Fail when the record is missing: success tells the client the metadata,
+    /// such as the hash of a transaction it just broadcast, is stored. The
+    /// client reads the record back with [Self::get_swap] and requires a value
+    /// in every field it set, so that read must return what was merged.
     fn update_metadata<'a>(&'a self, id: &'a str, metadata: SwapMetadata) -> StorageFuture<'a, ()>;
 
     /// Forget the record while retaining the allocation counter.
@@ -154,6 +158,40 @@ impl ClientStorage {
         Ok(record)
     }
 
+    /// Merges metadata into an existing record, then reads the record back: a
+    /// custom store can return success for a missing record, or one deleted in
+    /// the meantime, without storing anything. The write goes first, so a slow
+    /// read cannot delay it past a later write. Each field written must hold a
+    /// value, not necessarily the one written: a store may normalise it, a
+    /// write-once field keeps its first value, and a later write may replace it.
+    pub(crate) async fn update_metadata_checked(
+        store: &(impl AsyncSwapStorage + ?Sized),
+        id: &str,
+        metadata: SwapMetadata,
+    ) -> Result<()> {
+        let json = |metadata: &SwapMetadata| {
+            serde_json::to_value(metadata).map_err(|error| Error::Storage(error.to_string()))
+        };
+        let written = json(&metadata)?;
+        store.update_metadata(id, metadata).await?;
+        let stored = store
+            .get_swap(id)
+            .await?
+            .ok_or_else(|| Error::Storage("swap record not found".into()))?;
+        let stored = json(&stored.metadata)?;
+        let kept = written.as_object().is_some_and(|fields| {
+            fields.iter().all(|(name, value)| {
+                value.is_null() || stored.get(name).is_some_and(|stored| !stored.is_null())
+            })
+        });
+        if !kept {
+            return Err(Error::Storage(
+                "the store did not keep the metadata it accepted".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) async fn store_swap(&self, record: StoredSwap) -> Result<()> {
         match self {
             Self::Sync(store) => store.store_swap(record),
@@ -170,9 +208,11 @@ mod tests {
     use tokio::sync::Notify;
 
     /// Pauses the first snapshot write after the client has read the record.
+    /// With `lenient`, it returns success for metadata writes without storing them.
     #[derive(Default)]
     struct PausingStore {
         memory: InMemorySwapStorage,
+        lenient: bool,
         pause: std::sync::atomic::AtomicBool,
         writing: Notify,
         resume: Notify,
@@ -210,7 +250,12 @@ mod tests {
             id: &'a str,
             metadata: SwapMetadata,
         ) -> StorageFuture<'a, ()> {
-            Box::pin(async move { self.memory.update_metadata(id, metadata) })
+            Box::pin(async move {
+                if self.lenient {
+                    return Ok(());
+                }
+                self.memory.update_metadata(id, metadata)
+            })
         }
 
         fn delete_swap<'a>(&'a self, id: &'a str) -> StorageFuture<'a, ()> {
@@ -277,6 +322,62 @@ mod tests {
         refreshed.unwrap();
         removed.unwrap();
         assert!(client.get_stored_swap_async(id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn metadata_for_a_missing_record_fails_even_if_the_store_accepts_it() {
+        let client = crate::Client::builder()
+            .mnemonic("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about")
+            .async_storage(Arc::new(PausingStore {
+                lenient: true,
+                ..Default::default()
+            }))
+            .build()
+            .unwrap();
+        let updated = client
+            .update_swap_metadata_async("missing", SwapMetadata::default())
+            .await;
+        assert!(
+            matches!(&updated, Err(Error::Storage(message)) if message == "swap record not found"),
+            "{updated:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn metadata_the_store_accepts_but_drops_fails() {
+        let responses: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/swap-responses.json")).unwrap();
+        let response = &responses["evm_to_lightning"];
+        let id = response["id"].as_str().unwrap();
+        let store = Arc::new(PausingStore {
+            lenient: true,
+            ..Default::default()
+        });
+        let record = StoredSwap::new(
+            7,
+            serde_json::from_value(response.clone()).unwrap(),
+            SwapMetadata::default(),
+        )
+        .unwrap();
+        store.memory.store_swap(record).unwrap();
+        let client = crate::Client::builder()
+            .mnemonic("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about")
+            .async_storage(store)
+            .build()
+            .unwrap();
+        let updated = client
+            .update_swap_metadata_async(
+                id,
+                SwapMetadata {
+                    evm_fund_txid: Some("0xabc".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(
+            matches!(&updated, Err(Error::Storage(message)) if message.contains("did not keep")),
+            "{updated:?}"
+        );
     }
 
     #[tokio::test]

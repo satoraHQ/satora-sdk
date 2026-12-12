@@ -95,7 +95,9 @@ impl Client {
     pub async fn update_swap_metadata_async(&self, id: &str, metadata: SwapMetadata) -> Result<()> {
         match &self.storage {
             ClientStorage::Sync(_) => self.update_swap_metadata(id, metadata),
-            ClientStorage::Async(store) => store.update_metadata(id, metadata).await,
+            ClientStorage::Async(store) => {
+                ClientStorage::update_metadata_checked(store.as_ref(), id, metadata).await
+            }
         }
     }
 

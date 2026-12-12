@@ -433,7 +433,11 @@ impl crate::Client {
             let (store, id) = (store.clone(), id.to_owned());
             let task = runtime.spawn(async move {
                 let mut execution = execution;
-                let mut write = store.update_metadata(&id, metadata);
+                let mut write = Box::pin(crate::storage::ClientStorage::update_metadata_checked(
+                    store.as_ref(),
+                    &id,
+                    metadata,
+                ));
                 let written = tokio::select! {
                     // A write that is done when the wait runs out still counts.
                     biased;

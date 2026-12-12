@@ -7266,6 +7266,8 @@ struct HashGate {
     fail: bool,
     /// With `fail`, only this value of the field fails; others are held.
     fail_only: std::sync::Mutex<Option<String>>,
+    /// Returns success for metadata of a missing record without storing it.
+    lenient: std::sync::atomic::AtomicBool,
     field: fn(&SwapMetadata) -> &Option<String>,
     entered: tokio::sync::Notify,
     release: tokio::sync::Semaphore,
@@ -7286,6 +7288,7 @@ impl HashGate {
             inner: inner.clone(),
             fail,
             fail_only: std::sync::Mutex::new(None),
+            lenient: std::sync::atomic::AtomicBool::new(false),
             field,
             entered: tokio::sync::Notify::new(),
             release: tokio::sync::Semaphore::new(0),
@@ -7333,6 +7336,9 @@ impl crate::AsyncSwapStorage for HashGate {
                 self.entered.notify_one();
                 // Each permit lets one write through.
                 self.release.acquire().await.unwrap().forget();
+            }
+            if self.lenient.load(Ordering::Relaxed) && self.inner.get_swap(id)?.is_none() {
+                return Ok(());
             }
             self.inner.update_metadata(id, metadata)
         })
@@ -7782,5 +7788,27 @@ async fn an_unrecorded_gasless_claim_without_a_hash_says_what_to_wait_for() {
             if message.contains("without a transaction hash")
                 && message.contains("wait for the server to name its claim transaction")),
         "{claimed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_record_deleted_under_the_broadcast_write_is_named_in_the_error() {
+    let (_, wallet, inner) = setup(true);
+    let (client, gate) = HashGate::client(&inner, false);
+    gate.lenient.store(true, Ordering::Relaxed);
+    let claim = client.claim_evm_with_wallet("test", &wallet, claim_options(&wallet), vec![]);
+    tokio::pin!(claim);
+    tokio::select! {
+        _ = &mut claim => panic!("the held write let the claim finish"),
+        () = gate.entered.notified() => {}
+    }
+    inner.delete_swap("test").unwrap();
+    gate.release.add_permits(1);
+    let claimed = claim.await;
+    names_the_unrecorded(
+        &claimed,
+        B256::repeat_byte(99),
+        "attach_evm_claim_transaction",
+        "swap record not found",
     );
 }
