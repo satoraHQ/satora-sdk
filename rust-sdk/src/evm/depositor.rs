@@ -114,9 +114,10 @@ impl Client {
             .evm_key_for_address(stored.key_index, &context.owner.to_string())
     }
 
-    fn stored_source(&self, id: &str) -> Result<(StoredSwap, EvmContext)> {
+    async fn stored_source(&self, id: &str) -> Result<(StoredSwap, EvmContext)> {
         let stored = self
-            .get_stored_swap(id)?
+            .get_stored_swap_async(id)
+            .await?
             .ok_or_else(|| invalid("swap record missing"))?;
         let context = EvmContext::from_response(&stored.response)?;
         if !context.is_source {
@@ -134,7 +135,7 @@ impl Client {
         id: &str,
         node_rpc_url: Option<&Url>,
     ) -> Result<RpcWallet> {
-        let (stored, context) = self.stored_source(id)?;
+        let (stored, context) = self.stored_source(id).await?;
         connect(
             &self.depositor_key(&stored, &context)?,
             &context,
@@ -153,7 +154,7 @@ impl Client {
     ) -> Result<DepositorBalance> {
         let token = match token {
             Some(token) => token,
-            None => self.stored_source(id)?.1.source_token,
+            None => self.stored_source(id).await?.1.source_token,
         };
         let wallet = self.depositor_wallet(id, node_rpc_url).await?;
         Ok(DepositorBalance {
@@ -211,7 +212,7 @@ impl Client {
     ) -> Result<EvmReceipt> {
         let token = match token {
             Some(token) => token,
-            None => self.stored_source(id)?.1.source_token,
+            None => self.stored_source(id).await?.1.source_token,
         };
         self.recover_deposit(id, wallet, token, destination, None)
             .await
@@ -267,7 +268,7 @@ impl Client {
     ) -> Result<DepositorRefund> {
         crate::runtime::timeout(timeout, async {
             let wallet = self.depositor_wallet(id, node_rpc_url).await?;
-            let (stored, _) = self.stored_source(id)?;
+            let (stored, _) = self.stored_source(id).await?;
             let options = stored_refund_options(&stored, timeout)?;
             let lock_token = options.lock_token;
             Ok(DepositorRefund {
@@ -296,7 +297,7 @@ impl Client {
     ) -> Result<super::rehash::EvmRehash> {
         crate::runtime::timeout(timeout, async {
             let wallet = self.depositor_wallet(id, node_rpc_url).await?;
-            let (stored, _) = self.stored_source(id)?;
+            let (stored, _) = self.stored_source(id).await?;
             let options = stored_refund_options(&stored, timeout)?;
             self.retry_swap_with_invoice_evm(id, invoice, &wallet, options, true)
                 .await
@@ -313,7 +314,7 @@ impl Client {
         wallet: &dyn EvmWallet,
         timeout: Duration,
     ) -> Result<DepositorRefund> {
-        let (stored, _) = self.stored_source(id)?;
+        let (stored, _) = self.stored_source(id).await?;
         let options = stored_refund_options(&stored, timeout)?;
         let lock_token = options.lock_token;
         Ok(DepositorRefund {

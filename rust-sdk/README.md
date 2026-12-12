@@ -118,12 +118,16 @@ store. Use `get_stored_swap_async`, `list_all_swaps_async`,
 claims, and refunds also await the execution journal. Use
 `fund_swap_with_wallet`, `claim_evm_with_wallet`,
 `refund_evm_with_wallet`, or `collab_refund_evm_with_wallet`.
-Tracker, Arkade, bridge execution, gasless deposit funding, sponsored
-UserOperation claims, Lightning invoice replacement, EVM deposit recovery,
-refund continuation, and contract references still require synchronous
-storage, and `SwapTracker::new` refuses a client with an async store. On WASM,
-`Client` and `ClientBuilder` hold the store as an `Rc`, so they are neither
-`Send` nor `Sync` whichever storage they use. Keep them on the JS thread.
+The depositor of an EVM-sourced swap is resolved from the selected store, so
+`depositor_wallet`, `depositor_balance`, `refund_evm_htlc`, and
+`collab_refund_evm_htlc` work with sync or async storage. Tracker, Arkade,
+bridge execution, gasless deposit funding, sponsored UserOperation claims,
+Lightning invoice replacement (`retry_swap_with_invoice`), EVM deposit recovery
+and sweeps (`sweep_evm_deposit`), refund continuation, and contract references
+still require synchronous storage, and `SwapTracker::new` refuses a client
+with an async store. On WASM, `Client` and `ClientBuilder` hold the store as
+an `Rc`, so they are neither `Send` nor `Sync` whichever storage they use.
+Keep them on the JS thread.
 
 If an EVM-source swap is recovered without a local record, treat its funding
 as unresolved. Attach a known transaction hash and verify its receipt, or

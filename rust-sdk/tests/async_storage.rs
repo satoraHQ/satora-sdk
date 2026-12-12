@@ -9,6 +9,8 @@ use lendaswap_sdk::StorageFuture;
 use lendaswap_sdk::StoredSwap;
 use lendaswap_sdk::SwapMetadata;
 use lendaswap_sdk::SwapStorage;
+#[cfg(feature = "gasless")]
+use lendaswap_sdk::evm::EvmWallet;
 use lendaswap_sdk::types::BridgeRoute;
 use lendaswap_sdk::types::EvmAsset;
 use lendaswap_sdk::types::LightningDestination;
@@ -76,7 +78,12 @@ impl AsyncSwapStorage for YieldingStore {
 fn evm_to_lightning() -> Value {
     let fixtures: Value =
         serde_json::from_str(include_str!("fixtures/swap-responses.json")).unwrap();
-    fixtures["evm_to_lightning"].clone()
+    let mut swap = fixtures["evm_to_lightning"].clone();
+    // The shared fixture's placeholders do not parse as addresses.
+    swap["evm_htlc_address"] = json!("0x1111111111111111111111111111111111111111");
+    swap["evm_coordinator_address"] = json!("0x4444444444444444444444444444444444444444");
+    swap["server_evm_address"] = json!("0x5555555555555555555555555555555555555555");
+    swap
 }
 
 fn sell_request() -> SwapCreation {
@@ -244,4 +251,37 @@ async fn async_storage_refuses_what_it_cannot_journal_before_any_request() {
         );
     }
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[cfg(feature = "gasless")]
+#[tokio::test]
+async fn an_async_client_connects_the_depositor_of_its_evm_source_swap() {
+    let server = server().await;
+    Mock::given(method("POST"))
+        .and(path("/rpc"))
+        .respond_with(|request: &Request| {
+            let call: Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(call["method"], "eth_chainId");
+            ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": call["id"],
+                "result": "0xa4b1",
+            }))
+        })
+        .mount(&server)
+        .await;
+    let store = Arc::new(YieldingStore::default());
+    let client = mnemonic_client(&server, store.clone());
+    let sell = client
+        .create_swap_request(sell_request(), SwapOptions::default())
+        .await
+        .unwrap();
+    let rpc = url::Url::parse(&format!("{}/rpc", server.uri())).unwrap();
+    let wallet = client.depositor_wallet(&sell.id, Some(&rpc)).await.unwrap();
+    let record = store.0.get_swap(&sell.id).unwrap().unwrap();
+    let deposit = serde_json::to_value(&record.response).unwrap()["client_evm_address"]
+        .as_str()
+        .unwrap()
+        .to_lowercase();
+    assert_eq!(wallet.address().to_string().to_lowercase(), deposit);
 }
