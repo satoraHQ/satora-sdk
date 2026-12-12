@@ -93,6 +93,18 @@ pub trait AsyncSwapStorage: StoragePlatform {
     fn wallet_id(&self) -> Option<&str> {
         None
     }
+
+    /// The SQLite file behind an [`crate::AsyncSqliteSwapStorage`]. Only this
+    /// crate can call or override it.
+    #[doc(hidden)]
+    fn sqlite_path(&self, _: sealed::Token) -> Option<&std::path::Path> {
+        None
+    }
+}
+
+pub(crate) mod sealed {
+    /// Unnameable outside the crate, so `AsyncSwapStorage::sqlite_path` is too.
+    pub struct Token;
 }
 
 #[derive(Clone)]

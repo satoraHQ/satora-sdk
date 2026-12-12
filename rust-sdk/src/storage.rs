@@ -30,6 +30,8 @@ pub use asynchronous::AsyncSwapStorage;
 pub use asynchronous::AsyncSwapStorageHandle;
 pub(crate) use asynchronous::ClientStorage;
 pub use asynchronous::StorageFuture;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub(crate) use asynchronous::sealed;
 pub use record::BridgeOperation;
 pub use record::CreatedAmounts;
 pub use record::EvmKeySource;

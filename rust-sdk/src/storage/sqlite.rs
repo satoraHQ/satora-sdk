@@ -22,6 +22,7 @@ use std::time::Duration;
 pub struct SqliteSwapStorage {
     connection: Mutex<Connection>,
     wallet_id: String,
+    path: std::path::PathBuf,
 }
 
 impl SqliteSwapStorage {
@@ -34,7 +35,8 @@ impl SqliteSwapStorage {
         if wallet_id.is_empty() {
             return Err(Error::Storage("wallet ID must not be empty".into()));
         }
-        let connection = Connection::open(path)?;
+        let path = path.as_ref().to_path_buf();
+        let connection = Connection::open(&path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS sdk_key_indices (
@@ -67,11 +69,16 @@ impl SqliteSwapStorage {
         Ok(Self {
             connection: Mutex::new(connection),
             wallet_id: wallet_id.to_owned(),
+            path,
         })
     }
 
     pub(crate) fn wallet_id(&self) -> &str {
         &self.wallet_id
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
     }
 
     fn read_record(

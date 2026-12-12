@@ -1339,7 +1339,8 @@ impl ClientBuilder {
 
     /// [`Self::wallet_storage`] backed by a [`SqliteWalletStorage`] file, which
     /// holds the mnemonic in plaintext. It must not be the
-    /// `Self::storage_path` database, and its parent directory must exist.
+    /// `Self::storage_path` or async SQLite swap database, and its parent
+    /// directory must exist.
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub fn wallet_storage_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.wallet_storage_path = Some(path.into());
@@ -1489,6 +1490,16 @@ impl ClientBuilder {
                     {
                         return Err(Error::Storage(
                             "wallet_storage_path must not be the storage_path database".into(),
+                        ));
+                    }
+                    if let Some(swaps) = self
+                        .async_storage
+                        .as_ref()
+                        .and_then(|store| store.sqlite_path(crate::storage::sealed::Token))
+                        && same_file(&path, swaps)
+                    {
+                        return Err(Error::Storage(
+                            "wallet_storage_path must not be the async_storage database".into(),
                         ));
                     }
                     Some(Arc::new(SqliteWalletStorage::open(path)?))
@@ -2186,6 +2197,30 @@ mod tests {
             .await
             .unwrap();
         assert!(build(own).is_ok());
+    }
+
+    #[tokio::test]
+    async fn wallet_storage_path_must_not_be_the_async_sqlite_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("swaps.sqlite");
+        let derived = Signer::from_mnemonic(TEST_MNEMONIC)
+            .unwrap()
+            .derive_user_id_xpub()
+            .unwrap()
+            .to_string();
+        let store = crate::AsyncSqliteSwapStorage::open(&path, derived)
+            .await
+            .unwrap();
+        let built = Client::builder()
+            .mnemonic(TEST_MNEMONIC)
+            .async_storage(Arc::new(store))
+            .wallet_storage_path(dir.path().join(".").join("swaps.sqlite"))
+            .build();
+        assert!(
+            matches!(&built, Err(Error::Storage(message)) if message == "wallet_storage_path must not be the async_storage database"),
+            "{:?}",
+            built.err()
+        );
     }
 
     #[test]

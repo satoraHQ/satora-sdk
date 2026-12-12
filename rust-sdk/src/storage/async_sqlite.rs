@@ -113,6 +113,10 @@ impl AsyncSwapStorage for AsyncSqliteSwapStorage {
     fn wallet_id(&self) -> Option<&str> {
         Some(self.storage.wallet_id())
     }
+
+    fn sqlite_path(&self, _: super::sealed::Token) -> Option<&std::path::Path> {
+        Some(self.storage.path())
+    }
 }
 
 #[cfg(test)]
