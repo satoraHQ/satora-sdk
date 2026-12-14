@@ -2509,29 +2509,30 @@ async fn deposit_spends_wait_until_no_relay_signature_can_pull_the_deposit() {
 /// Records the swap as funded through the relay, whose journal names its lock token.
 fn record_relay_funding(client: &Client, wallet: &Wallet) {
     client
-        .update_swap_metadata(
-            "test",
-            SwapMetadata {
-                evm_fund_relay: Some(crate::storage::RelayFundingJournal {
-                    permit2_nonce: "7".into(),
-                    permit2_deadline: 1,
-                    depositor: wallet.owner.to_string(),
-                    coordinator: wallet.coordinator.to_string(),
-                    lock_token: wallet.htlc.token.to_string(),
-                    eip2612_permit: true,
-                    tx_hash: Some(wallet.funding_hash.to_string()),
-                    outcome: crate::storage::RelayFundingOutcome::Funded,
-                }),
-                ..Default::default()
-            },
-        )
+        .update_swap_metadata("test", relay_funding(wallet))
         .unwrap();
+}
+
+fn relay_funding(wallet: &Wallet) -> SwapMetadata {
+    SwapMetadata {
+        evm_fund_relay: Some(crate::storage::RelayFundingJournal {
+            permit2_nonce: "7".into(),
+            permit2_deadline: 1,
+            depositor: wallet.owner.to_string(),
+            coordinator: wallet.coordinator.to_string(),
+            lock_token: wallet.htlc.token.to_string(),
+            eip2612_permit: true,
+            tx_hash: Some(wallet.funding_hash.to_string()),
+            outcome: crate::storage::RelayFundingOutcome::Funded,
+        }),
+        ..Default::default()
+    }
 }
 
 #[tokio::test]
 async fn an_htlc_refund_waits_for_the_timelock_and_gas_and_verifies_on_retry() {
     let (client, wallet, store) = setup(false);
-    let refund = || client.refund_htlc_with_wallet("test", &wallet, Duration::from_secs(5));
+    let refund = || client.refund_htlc_with_wallet("test", &wallet, Duration::from_secs(5), false);
     // An EVM to Arkade response names no lock token; the relay journal does.
     let unknown = refund().await;
     assert!(
@@ -2583,7 +2584,7 @@ async fn an_htlc_refund_waits_for_the_timelock_and_gas_and_verifies_on_retry() {
 #[tokio::test]
 async fn an_htlc_refund_reserved_without_a_hash_is_sent_again_while_the_htlc_is_active() {
     let (client, wallet, store) = setup(false);
-    let refund = || client.refund_htlc_with_wallet("test", &wallet, Duration::from_secs(5));
+    let refund = || client.refund_htlc_with_wallet("test", &wallet, Duration::from_secs(5), false);
     record_relay_funding(&client, &wallet);
     wallet.now.store(wallet.htlc.timelock, Ordering::Relaxed);
     wallet.fail_send.store(true, Ordering::Relaxed);
@@ -2610,7 +2611,7 @@ async fn an_htlc_refund_reserved_without_a_hash_is_sent_again_while_the_htlc_is_
 #[tokio::test]
 async fn an_htlc_refund_reserved_without_a_hash_is_not_sent_again_once_it_settled() {
     let (client, wallet, _) = setup(false);
-    let refund = || client.refund_htlc_with_wallet("test", &wallet, Duration::from_secs(5));
+    let refund = || client.refund_htlc_with_wallet("test", &wallet, Duration::from_secs(5), false);
     record_relay_funding(&client, &wallet);
     wallet.now.store(wallet.htlc.timelock, Ordering::Relaxed);
     wallet.fail_send.store(true, Ordering::Relaxed);
@@ -2629,7 +2630,7 @@ async fn an_htlc_refund_reserved_without_a_hash_is_not_sent_again_once_it_settle
 #[tokio::test]
 async fn a_reverted_htlc_refund_is_released_and_sent_again() {
     let (client, wallet, store) = setup(false);
-    let refund = || client.refund_htlc_with_wallet("test", &wallet, Duration::from_secs(5));
+    let refund = || client.refund_htlc_with_wallet("test", &wallet, Duration::from_secs(5), false);
     record_relay_funding(&client, &wallet);
     wallet.now.store(wallet.htlc.timelock, Ordering::Relaxed);
     let reverted = B256::repeat_byte(55);
@@ -7743,6 +7744,23 @@ async fn a_dropped_refund_still_records_the_hash_it_broadcast() {
     tokio::task::yield_now().await;
     assert!(client.evm_execution.try_lock().is_ok());
     assert_eq!(gate.recorded(), Some(B256::repeat_byte(99).to_string()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_depositor_refund_records_a_broadcast_held_past_its_timeout() {
+    let (client, gate, wallet, _) = gated_refund(false);
+    gate.inner
+        .update_metadata("test", relay_funding(&wallet))
+        .unwrap();
+    let refund =
+        client.depositor_refund("test", async { Ok(wallet) }, Duration::from_secs(1), false);
+    let (refunded, ()) = tokio::join!(refund, async {
+        gate.entered.notified().await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        gate.release.add_permits(1);
+    });
+    let receipt = refunded.unwrap().receipt;
+    assert_eq!(gate.recorded(), Some(receipt.transaction_hash.to_string()));
 }
 
 #[tokio::test]

@@ -66,6 +66,17 @@ pub(super) async fn connect(
     RpcWallet::connect(key, context.chain_id, url).await
 }
 
+fn refund_timed_out(collab: bool) -> Error {
+    let refund = if collab {
+        "collaborative HTLC refund"
+    } else {
+        "HTLC refund"
+    };
+    Error::Timeout(format!(
+        "{refund} timed out; call it again to verify or resume it"
+    ))
+}
+
 /// The coordinator and lock token the stored swap was funded with. EVM to Arkade
 /// responses name no lock token, so it comes from the relay funding journal.
 fn stored_refund_options(stored: &StoredSwap, timeout: Duration) -> Result<RefundOptions> {
@@ -245,14 +256,8 @@ impl Client {
         node_rpc_url: Option<&Url>,
         timeout: Duration,
     ) -> Result<DepositorRefund> {
-        crate::runtime::timeout(timeout, async {
-            let wallet = self.depositor_wallet(id, node_rpc_url).await?;
-            self.refund_htlc_with_wallet(id, &wallet, timeout).await
-        })
-        .await
-        .map_err(|_| {
-            Error::Timeout("HTLC refund timed out; call it again to verify or resume it".into())
-        })?
+        self.depositor_refund(id, self.depositor_wallet(id, node_rpc_url), timeout, false)
+            .await
     }
 
     /// Refund the swap's funded EVM HTLC before its timelock with the server's
@@ -266,22 +271,8 @@ impl Client {
         node_rpc_url: Option<&Url>,
         timeout: Duration,
     ) -> Result<DepositorRefund> {
-        crate::runtime::timeout(timeout, async {
-            let wallet = self.depositor_wallet(id, node_rpc_url).await?;
-            let (stored, _) = self.stored_source(id).await?;
-            let options = stored_refund_options(&stored, timeout)?;
-            let lock_token = options.lock_token;
-            Ok(DepositorRefund {
-                receipt: self.collab_refund_evm(id, &wallet, options, true).await?,
-                lock_token,
-            })
-        })
-        .await
-        .map_err(|_| {
-            Error::Timeout(
-                "collaborative HTLC refund timed out; call it again to verify or resume it".into(),
-            )
-        })?
+        self.depositor_refund(id, self.depositor_wallet(id, node_rpc_url), timeout, true)
+            .await
     }
 
     /// Retry a stuck EVM to Lightning swap with a new invoice from the depositor
@@ -308,17 +299,49 @@ impl Client {
         })?
     }
 
+    /// The refund of [`Self::refund_evm_htlc`], or with `collab` of
+    /// [`Self::collab_refund_evm_htlc`], from the depositor `connect` returns.
+    /// Only the connection runs under `timeout` itself and the refund gets the
+    /// rest: a timer around the whole call would cut short the record of a
+    /// refund broadcast near the end, which `record_broadcast` lets outlast the
+    /// refund's own timeout.
+    pub(super) async fn depositor_refund<W: EvmWallet>(
+        &self,
+        id: &str,
+        connect: impl std::future::Future<Output = Result<W>>,
+        timeout: Duration,
+        collab: bool,
+    ) -> Result<DepositorRefund> {
+        let deadline = crate::runtime::Deadline::after(timeout);
+        let wallet = deadline
+            .run(connect)
+            .await
+            .map_err(|()| refund_timed_out(collab))??;
+        self.refund_htlc_with_wallet(id, &wallet, deadline.remaining(), collab)
+            .await
+    }
+
     pub(super) async fn refund_htlc_with_wallet(
         &self,
         id: &str,
         wallet: &dyn EvmWallet,
         timeout: Duration,
+        collab: bool,
     ) -> Result<DepositorRefund> {
-        let (stored, _) = self.stored_source(id).await?;
-        let options = stored_refund_options(&stored, timeout)?;
+        let deadline = crate::runtime::Deadline::after(timeout);
+        let (stored, _) = deadline
+            .run(self.stored_source(id))
+            .await
+            .map_err(|()| refund_timed_out(collab))??;
+        let options = stored_refund_options(&stored, deadline.remaining())?;
         let lock_token = options.lock_token;
+        let receipt = if collab {
+            self.collab_refund_evm(id, wallet, options, true).await?
+        } else {
+            self.refund_evm(id, wallet, options, true).await?
+        };
         Ok(DepositorRefund {
-            receipt: self.refund_evm(id, wallet, options, true).await?,
+            receipt,
             lock_token,
         })
     }
