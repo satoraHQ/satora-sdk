@@ -307,6 +307,35 @@ const {txHash} = await client.retrySwapWithInvoiceWithSigner(swapId, newInvoice,
 const {txHash} = await client.retrySwapWithInvoice(swapId, newInvoice);
 ```
 
+#### Refund files (on-chain BTC swaps)
+
+When the swap runs in a customer's browser, the refund key lives only in that
+browser's storage. Offer a refund file for download right before the customer
+pays, so a failed swap (paid late, underpaid, invoice expired) can still be
+refunded after the HTLC timelock from any client, e.g. the Satora web app.
+Covers `bitcoin_to_lightning`, `bitcoin_to_evm` and `btc_to_arkade`.
+
+```typescript
+// Before the customer pays: offer the file for download.
+const json = await client.exportSwapRefundFile(swap.id);
+const url = URL.createObjectURL(new Blob([json], {type: "application/json"}));
+// <a href={url} download={`satora-refund-${swap.id}.json`}>Download refund file</a>
+
+// Later, in any client (other wallet, other browser):
+const file = parseSwapRefundFile(text); // optional: inspect network/apiUrl/refundLocktime first
+const stored = await client.importSwapRefundFile(text);
+const result = await client.refundSwap(stored.swapId, {destinationAddress: "bc1q..."});
+```
+
+The file is versioned JSON (`format: "satora-swap-refund"`, `version: 1`) with
+the swap's own keys, its HTLC terms, network and API URL. It never contains the
+wallet mnemonic. Import checks that the keys rebuild the HTLC address, and
+never overwrites a swap stored under another key. Anyone holding the file can
+refund the locked BTC after the timelock: treat it like a private key. The
+refund itself still asks the API for the chain's median time past (`/mtp`) and
+Esplora/Electrum for the funding output, so use a client pointed at the API and
+network the file names.
+
 ### Storage
 
 The SDK provides pluggable storage interfaces for persisting wallet and swap data.

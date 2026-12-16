@@ -200,6 +200,12 @@ import {
   WalletClaimRequiredError,
 } from "./redeem/rif-relay.js";
 import {
+  buildSwapRefundFile,
+  onchainHtlcTerms,
+  parseSwapRefundFile,
+  storedSwapFromRefundFile,
+} from "./refund/file.js";
+import {
   type BitcoinNetwork,
   buildArkadeRefund,
   buildOnchainClaimTransaction,
@@ -3239,6 +3245,102 @@ export class Client {
     return this.#swapStorage.getAll();
   }
 
+  /**
+   * Exports a refund file for one on-chain Bitcoin-funded swap
+   * (`bitcoin_to_evm`, `btc_to_arkade`, `bitcoin_to_lightning`).
+   *
+   * The file is versioned JSON holding the swap's own refund key and the
+   * terms needed to rebuild its HTLC, plus the network and API URL. It does
+   * **not** contain the wallet mnemonic, so it exposes no other swap. Offer
+   * it for download before the customer pays: if the swap fails, loading
+   * it with {@link importSwapRefundFile} into any client lets the customer
+   * refund with {@link refundSwap} once the timelock has passed.
+   *
+   * Anyone holding the file can refund the locked BTC to an address of
+   * their choice after the timelock. Treat it like a private key.
+   *
+   * @param swapId - The swap to export.
+   * @returns The refund file as a JSON string.
+   * @throws Error if no swap storage is configured, the swap is not stored,
+   *   or it is not funded through an on-chain Bitcoin HTLC.
+   *
+   * @example
+   * ```ts
+   * const json = await client.exportSwapRefundFile(swap.id);
+   * const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+   * // <a href={url} download={`satora-refund-${swap.id}.json`}>Download refund file</a>
+   * ```
+   */
+  async exportSwapRefundFile(swapId: string): Promise<string> {
+    if (!this.#swapStorage) {
+      throw new Error(
+        "Swap storage is not configured. Cannot export a refund file.",
+      );
+    }
+    const stored = await this.#swapStorage.get(swapId);
+    if (!stored) {
+      throw new Error(`Swap ${swapId} not found in local storage.`);
+    }
+    return JSON.stringify(
+      buildSwapRefundFile(stored, this.#config.baseUrl),
+      null,
+      2,
+    );
+  }
+
+  /**
+   * Restores a swap from a refund file made by {@link exportSwapRefundFile},
+   * so {@link refundSwap} can refund it from this client.
+   *
+   * The file is checked first (see {@link parseSwapRefundFile}): its keys
+   * must rebuild the HTLC address it names. Nothing is fetched from the
+   * server. A swap already stored under the same refund key is kept as it is
+   * (it may hold newer state); one stored under another key is an error and
+   * is never overwritten.
+   *
+   * The file's API URL is not enforced: refund from a client pointed at the
+   * same API (and Bitcoin network) the file names.
+   *
+   * @param data - The file content (JSON string) or the parsed object.
+   * @returns The stored swap.
+   * @throws Error if no swap storage is configured, the file is invalid, or
+   *   the swap is already stored with a different key.
+   *
+   * @example
+   * ```ts
+   * const stored = await client.importSwapRefundFile(await file.text());
+   * const result = await client.refundSwap(stored.swapId, {
+   *   destinationAddress: "bc1q...",
+   * });
+   * ```
+   */
+  async importSwapRefundFile(data: string | unknown): Promise<StoredSwap> {
+    if (!this.#swapStorage) {
+      throw new Error(
+        "Swap storage is not configured. Cannot import a refund file.",
+      );
+    }
+    const file = parseSwapRefundFile(data);
+    const restored = storedSwapFromRefundFile(file);
+    const existing = await this.#swapStorage.get(file.swapId);
+    if (existing) {
+      if (existing.secretKey.toLowerCase() !== restored.secretKey) {
+        throw new Error(
+          `Swap ${file.swapId} is already stored with a different refund key. Nothing was overwritten.`,
+        );
+      }
+      return existing;
+    }
+    await this.#swapStorage.store(restored);
+    this.#logger.info({
+      event: "client.refund_file.imported",
+      message: "Restored swap from refund file",
+      swapId: file.swapId,
+      data: { direction: file.direction, network: file.network },
+    });
+    return restored;
+  }
+
   async deleteSwap(id: string): Promise<void> {
     if (!this.#swapStorage) {
       return;
@@ -5226,38 +5328,15 @@ export class Client {
       };
     }
 
-    // Extract on-chain HTLC fields based on direction
-    // Both directions have the same on-chain HTLC but fields are named differently
-    let btcHtlcAddress: string;
-    let btcRefundLocktime: number;
-    let hashLock: string;
-    let serverPubKeyFull: string;
-    let networkStr: string;
-
-    if (swap.direction === "btc_to_arkade") {
-      const arkadeSwap = swap as BtcToArkadeSwapResponse & {
-        direction: "btc_to_arkade";
-      };
-      btcHtlcAddress = arkadeSwap.btc_htlc_address;
-      btcRefundLocktime = arkadeSwap.btc_refund_locktime;
-      hashLock = arkadeSwap.hash_lock;
-      serverPubKeyFull = arkadeSwap.server_vhtlc_pk;
-      networkStr = arkadeSwap.network;
-    } else {
-      // Bitcoin to EVM and Bitcoin to Lightning name the HTLC fields alike
-      const onchainSwap = swap as unknown as {
-        btc_htlc_address: string;
-        btc_refund_locktime: number;
-        btc_hash_lock: string;
-        btc_server_pk: string;
-        network: string;
-      };
-      btcHtlcAddress = onchainSwap.btc_htlc_address;
-      btcRefundLocktime = onchainSwap.btc_refund_locktime;
-      hashLock = onchainSwap.btc_hash_lock;
-      serverPubKeyFull = onchainSwap.btc_server_pk;
-      networkStr = onchainSwap.network;
-    }
+    // btc_to_arkade names the on-chain HTLC fields differently from the
+    // other directions; onchainHtlcTerms reads either.
+    const {
+      htlcAddress: btcHtlcAddress,
+      refundLocktime: btcRefundLocktime,
+      hashLock,
+      serverPubKey: serverPubKeyFull,
+      network: networkStr,
+    } = onchainHtlcTerms(swap);
 
     // Check the refund locktime against the chain's median time past, which is
     // what CLTV is evaluated against — not the local clock. A clock running fast

@@ -336,6 +336,13 @@ export {
   rifSmartWalletAddress,
   WalletClaimRequiredError,
 } from "./redeem/index.js";
+// Portable per-swap refund files
+export {
+  parseSwapRefundFile,
+  SWAP_REFUND_FILE_FORMAT,
+  SWAP_REFUND_FILE_VERSION,
+  type SwapRefundFile,
+} from "./refund/file.js";
 // Refund module
 export {
   type BitcoinNetwork,
