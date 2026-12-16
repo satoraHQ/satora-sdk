@@ -2408,7 +2408,8 @@ export class Client {
     if (this.#signerStorage) {
       return this.#signerStorage.getKeyIndex();
     }
-    return 0;
+    // Without wallet storage the next index is held in memory.
+    return this.#ephemeralKeyIndex;
   }
 
   /**
