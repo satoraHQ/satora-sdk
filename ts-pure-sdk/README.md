@@ -96,6 +96,10 @@ const quote = await client.getQuote({
 console.log(`You'll receive: ${quote.target_amount} USDC`);
 ```
 
+Fetch a quote when you're about to create a swap or when the user changes the
+amount. For a displayed price, cache the quote and refresh it about once a
+minute rather than polling `getQuote`.
+
 ### Create a Swap
 
 Use `createSwap` for all swap directions. The SDK routes automatically based on the source/target asset:
@@ -230,12 +234,35 @@ const signer: EvmSigner = {
 
 ### Monitor Swap Status
 
-```typescript
-const swap = await client.getSwap(swapId);
-console.log(`Status: ${swap.status}`);
+Subscribe over WebSocket rather than polling `getSwap`. The server sends each
+swap's current status when you subscribe and pushes every change after that.
+One socket carries all your subscriptions.
 
-// Status flow: pending → clientfunded → serverfunded → clientredeemed → serverredeemed
+```typescript
+const unsubscribe = client.subscribeToSwaps([swapId], (id, status) => {
+  console.log(`${id}: ${status}`);
+  // Status flow: pending → clientfunded → serverfunded → clientredeemed → serverredeemed
+  // Stop once the swap leaves the waiting states (e.g. serverfunded, expired).
+  if (!["pending", "clientfundingseen", "clientfunded"].includes(status)) {
+    unsubscribe();
+  }
+});
 ```
+
+`subscribeToSwaps` needs a global `WebSocket` (browsers, React Native, Node 22+).
+
+If you can't hold a socket open, poll with backoff instead of a fixed short
+interval: start at about 5 seconds, grow to about 30 seconds while the swap
+waits for funding, and stop once it leaves the waiting states (`pending`,
+`clientfundingseen`, `clientfunded`). To check many swaps, use one
+`getBulkStatus(ids)` call (up to 100 ids) per cycle rather than a `getSwap`
+per swap:
+
+```typescript
+const { statuses, not_found } = await client.getBulkStatus(swapIds);
+```
+
+Use `getSwap(swapId)` when you need the full swap details.
 
 ### Claim
 

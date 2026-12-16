@@ -10,6 +10,7 @@ import {
   Client,
   InMemorySwapStorage,
   InMemoryWalletStorage,
+  type SwapStatus,
 } from "../src/index.js";
 
 // #region setup
@@ -48,17 +49,27 @@ console.log("Amount to send:", response.source_amount, "sats");
 // #endregion send-btc
 
 // #region poll-status
-// After sending on-chain BTC, wait for confirmation + server to fund Arkade VHTLC
-let swap = await client.getSwap(response.id);
-while (swap.status !== "serverfunded" && swap.status !== "expired") {
-  await new Promise((r) => setTimeout(r, 10_000)); // on-chain, so poll less frequently
-  swap = await client.getSwap(response.id);
-  console.log("Status:", swap.status);
-  // ... "pending" → "clientfunded" → "serverfunded"
-}
+// After sending on-chain BTC, wait for confirmation + server to fund Arkade VHTLC.
+// Subscribe over WebSocket instead of polling: the server sends the current
+// status when you subscribe and pushes every change after that.
+const STILL_WAITING: SwapStatus[] = [
+  "pending",
+  "clientfundingseen",
+  "clientfunded",
+];
+const status = await new Promise<SwapStatus>((resolve) => {
+  const unsubscribe = client.subscribeToSwaps([response.id], (_id, next) => {
+    console.log("Status:", next);
+    // ... "pending" → "clientfunded" → "serverfunded"
+    if (!STILL_WAITING.includes(next)) {
+      unsubscribe();
+      resolve(next);
+    }
+  });
+});
 // #endregion poll-status
 
-if (swap.status === "expired") {
+if (status === "expired") {
   throw new Error("Swap expired — BTC was not sent in time.");
 }
 
