@@ -1,6 +1,8 @@
 import { secp256k1 } from "@noble/curves/secp256k1.js";
+import { ripemd160 } from "@noble/hashes/legacy.js";
 import { Transaction } from "@scure/btc-signer";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { deriveEvmAddress } from "../src/evm/signing.js";
 import {
   Client,
   InMemorySwapStorage,
@@ -10,7 +12,9 @@ import {
   SWAP_REFUND_FILE_FORMAT,
   type SwapRefundFile,
 } from "../src/index.js";
-import { bytesToHex } from "../src/signer/index.js";
+import { parseXOnlyPubKey } from "../src/refund/arkade.js";
+import { htlcAddress } from "../src/refund/onchain.js";
+import { bytesToHex, type SwapParams } from "../src/signer/index.js";
 import vectors from "./fixtures/lightning-invoices.js";
 
 // A real Bitcoin to Lightning swap from the regtest daemon, whose HTLC
@@ -269,5 +273,150 @@ describe("swap refund files", () => {
       await expect(client.importSwapRefundFile(file)).rejects.toThrow(error);
       expect(await storage.get(B2L.id)).toBeNull();
     });
+  });
+});
+
+describe("swap refund files for the other on-chain directions", () => {
+  const LOCKTIME = 1_900_000_000;
+  const DESTINATION = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
+  const xOnlyOf = (params: SwapParams) =>
+    bytesToHex(parseXOnlyPubKey(bytesToHex(params.publicKey)));
+
+  /** Honest responses for the fixture wallet's swap at index 3. */
+  async function setup() {
+    const { client, storage } = await clientOf(vectors.mnemonic);
+    const user = client.deriveSwapParamsAtIndex(3);
+    const server = client.deriveSwapParamsAtIndex(90);
+    const hash160 = bytesToHex(ripemd160(user.preimageHash));
+    const address = htlcAddress(
+      hash160,
+      xOnlyOf(server),
+      xOnlyOf(user),
+      LOCKTIME,
+      "regtest",
+      1,
+    );
+    const btcToArkade = {
+      id: "aaaaaaaa-0000-4000-8000-000000000001",
+      direction: "btc_to_arkade",
+      network: "regtest",
+      hash_lock: hash160,
+      // Compressed (33-byte) as the server sends it.
+      server_vhtlc_pk: bytesToHex(server.publicKey),
+      btc_htlc_address: address,
+      btc_htlc_script_version: 1,
+      btc_refund_locktime: LOCKTIME,
+      btc_fund_txid: null,
+    };
+    const bitcoinToEvm = {
+      id: "aaaaaaaa-0000-4000-8000-000000000002",
+      direction: "bitcoin_to_evm",
+      network: "regtest",
+      btc_hash_lock: hash160,
+      btc_server_pk: xOnlyOf(server),
+      btc_htlc_address: address,
+      btc_htlc_script_version: 1,
+      btc_refund_locktime: LOCKTIME,
+      btc_fund_txid: FUND_TXID,
+      btc_fund_vout: 1,
+      target_evm_address: "0x000000000000000000000000000000000000dEaD",
+      client_evm_address: deriveEvmAddress(user.secretKey),
+    };
+    const store = (response: { id: string }) =>
+      storage.store({
+        version: 2,
+        swapId: response.id,
+        keyIndex: 3,
+        response: response as unknown as StoredSwap["response"],
+        publicKey: bytesToHex(user.publicKey),
+        secretKey: bytesToHex(user.secretKey),
+        preimage: bytesToHex(user.preimage),
+        preimageHash: bytesToHex(user.preimageHash),
+        storedAt: 1,
+        updatedAt: 1,
+      });
+    await store(btcToArkade);
+    await store(bitcoinToEvm);
+    return { client, user, address, btcToArkade, bitcoinToEvm };
+  }
+
+  /** Answers `/mtp`, the funding tx, and the HTLC address's UTXOs. */
+  function stubChain(address: string) {
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        const url = new URL(request.url);
+        requests.push(`${url.origin}${url.pathname}`);
+        if (url.origin === BASE_URL && url.pathname === "/mtp")
+          return Response.json({ mtp: LOCKTIME + 60, tip_height: 500 });
+        if (url.origin === ESPLORA_URL && url.pathname === `/tx/${FUND_TXID}`)
+          return Response.json({ vout: [{ value: 1 }, { value: 50_000 }] });
+        if (
+          url.origin === ESPLORA_URL &&
+          url.pathname === `/address/${address}/utxo`
+        )
+          return Response.json([{ txid: FUND_TXID, vout: 1, value: 50_000 }]);
+        throw new Error(`unexpected request ${request.method} ${url}`);
+      }),
+    );
+    return requests;
+  }
+
+  async function roundTrip(swapId: string) {
+    const { client: original, user, address } = await setup();
+    const json = await original.exportSwapRefundFile(swapId);
+    const file = JSON.parse(json) as SwapRefundFile;
+    expect(file.htlcAddress).toBe(address);
+    expect(file.refundLocktime).toBe(LOCKTIME);
+    expect(file.swap.secretKey).toBe(bytesToHex(user.secretKey));
+
+    const requests = stubChain(address);
+    const { client } = await clientOf(OTHER_MNEMONIC);
+    expect((await client.importSwapRefundFile(json)).swapId).toBe(swapId);
+    const result = await client.refundSwap(swapId, {
+      destinationAddress: DESTINATION,
+      dryRun: true,
+    });
+    expect(result.success).toBe(true);
+    expect(result.htlcAddress).toBe(address);
+    const tx = Transaction.fromRaw(Buffer.from(result.txHex ?? "", "hex"), {
+      allowUnknownOutputs: true,
+    });
+    expect(tx.lockTime).toBe(LOCKTIME);
+    const input = tx.getInput(0);
+    expect(input.txid && bytesToHex(input.txid)).toBe(FUND_TXID);
+    expect(input.index).toBe(1);
+    return requests;
+  }
+
+  it("btc_to_arkade, exported before funding: the refund finds the deposit by address", async () => {
+    const { btcToArkade, address } = await setup();
+    const requests = await roundTrip(btcToArkade.id);
+    expect(requests).toEqual([
+      `${BASE_URL}/mtp`,
+      `${ESPLORA_URL}/address/${address}/utxo`,
+    ]);
+  });
+
+  it("bitcoin_to_evm: the refund spends the funding output", async () => {
+    const { bitcoinToEvm } = await setup();
+    const requests = await roundTrip(bitcoinToEvm.id);
+    expect(requests).toEqual([
+      `${BASE_URL}/mtp`,
+      `${ESPLORA_URL}/tx/${FUND_TXID}`,
+    ]);
+  });
+
+  it("btc_to_arkade refuses a file whose server key does not lock the HTLC", async () => {
+    const { client, btcToArkade } = await setup();
+    const file = JSON.parse(
+      await client.exportSwapRefundFile(btcToArkade.id),
+    ) as SwapRefundFile;
+    const other = client.deriveSwapParamsAtIndex(91);
+    (file.swap.response as { server_vhtlc_pk: string }).server_vhtlc_pk =
+      bytesToHex(other.publicKey);
+    expect(() => parseSwapRefundFile(file)).toThrow(/HTLC rebuilt/);
   });
 });
