@@ -4,6 +4,7 @@ import { Transaction } from "@scure/btc-signer";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deriveEvmAddress } from "../src/evm/signing.js";
 import {
+  buildOnchainRefundTransaction,
   Client,
   InMemorySwapStorage,
   InMemoryWalletStorage,
@@ -11,6 +12,7 @@ import {
   type StoredSwap,
   SWAP_REFUND_FILE_FORMAT,
   type SwapRefundFile,
+  swapRefundTerms,
 } from "../src/index.js";
 import { parseXOnlyPubKey } from "../src/refund/arkade.js";
 import { htlcAddress } from "../src/refund/onchain.js";
@@ -407,6 +409,41 @@ describe("swap refund files for the other on-chain directions", () => {
       `${BASE_URL}/mtp`,
       `${ESPLORA_URL}/tx/${FUND_TXID}`,
     ]);
+  });
+
+  it("swapRefundTerms builds the same refund as refundSwap, without the API", async () => {
+    const { client: original, bitcoinToEvm, address, user } = await setup();
+    const json = await original.exportSwapRefundFile(bitcoinToEvm.id);
+
+    const terms = swapRefundTerms(json);
+    expect(terms).toMatchObject({
+      network: "regtest",
+      htlcAddress: address,
+      refundLocktime: LOCKTIME,
+      userSecretKey: bytesToHex(user.secretKey),
+      fundTxid: FUND_TXID,
+      fundVout: 1,
+    });
+    const standalone = buildOnchainRefundTransaction({
+      ...terms,
+      fundingTxId: FUND_TXID,
+      fundingVout: 1,
+      htlcAmount: 50_000n,
+      destinationAddress: DESTINATION,
+      feeRateSatPerVb: 2,
+    });
+
+    stubChain(address);
+    const { client } = await clientOf(OTHER_MNEMONIC);
+    await client.importSwapRefundFile(json);
+    const viaClient = await client.refundSwap(bitcoinToEvm.id, {
+      destinationAddress: DESTINATION,
+      dryRun: true,
+    });
+    // Schnorr signatures use fresh aux randomness: compare the txid.
+    expect(standalone.txId).toBe(viaClient.txId);
+    expect(standalone.fee).toBe(viaClient.fee);
+    expect(() => swapRefundTerms("{")).toThrow(/not valid JSON/);
   });
 
   it("btc_to_arkade refuses a file whose server key does not lock the HTLC", async () => {

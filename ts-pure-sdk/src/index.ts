@@ -342,6 +342,8 @@ export {
   SWAP_REFUND_FILE_FORMAT,
   SWAP_REFUND_FILE_VERSION,
   type SwapRefundFile,
+  type SwapRefundTerms,
+  swapRefundTerms,
 } from "./refund/file.js";
 // Refund module
 export {

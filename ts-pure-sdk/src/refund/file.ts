@@ -283,6 +283,58 @@ export function parseSwapRefundFile(data: string | unknown): SwapRefundFile {
   return file;
 }
 
+/** Everything needed to build the refund transaction of a refund file. */
+export interface SwapRefundTerms {
+  network: BitcoinNetwork;
+  htlcAddress: string;
+  /** Unix time (seconds); the refund is valid once the chain's MTP reaches it. */
+  refundLocktime: number;
+  /** HASH160 hash lock (hex, 20 bytes). */
+  hashLock: string;
+  /** Server key (x-only hex). */
+  serverPubKey: string;
+  /** Refund key (x-only hex). */
+  userPubKey: string;
+  /** Refund secret key (hex, 32 bytes). */
+  userSecretKey: string;
+  btcHtlcScriptVersion?: number;
+  /** Funding outpoint, when the server had seen it at export time. */
+  fundTxid?: string;
+  fundVout?: number;
+}
+
+/**
+ * The refund terms of a refund file, for building the refund with
+ * `buildOnchainRefundTransaction` without a {@link Client} or the swap API
+ * (e.g. a standalone refund page that only talks to Esplora).
+ *
+ * @throws Error if the file does not pass {@link parseSwapRefundFile}.
+ */
+export function swapRefundTerms(data: string | unknown): SwapRefundTerms {
+  const file = parseSwapRefundFile(data);
+  const terms = onchainHtlcTerms(file.swap.response);
+  const response = file.swap.response as unknown as {
+    btc_fund_txid?: string | null;
+    btc_fund_vout?: number | null;
+  };
+  return {
+    network: toBitcoinNetwork(terms.network) as BitcoinNetwork,
+    htlcAddress: terms.htlcAddress,
+    refundLocktime: terms.refundLocktime,
+    hashLock: terms.hashLock,
+    serverPubKey: xOnly(terms.serverPubKey),
+    userPubKey: xOnly(file.swap.publicKey.toLowerCase()),
+    userSecretKey: file.swap.secretKey.toLowerCase(),
+    ...(terms.scriptVersion !== undefined
+      ? { btcHtlcScriptVersion: terms.scriptVersion }
+      : {}),
+    ...(response.btc_fund_txid ? { fundTxid: response.btc_fund_txid } : {}),
+    ...(typeof response.btc_fund_vout === "number"
+      ? { fundVout: response.btc_fund_vout }
+      : {}),
+  };
+}
+
 /** The {@link StoredSwap} a checked refund file restores. */
 export function storedSwapFromRefundFile(
   file: SwapRefundFile,
