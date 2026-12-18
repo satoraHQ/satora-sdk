@@ -421,6 +421,20 @@ export class Client {
   }
 
   /** Delegated to the legacy client (migration checkpoint). */
+  exportSwapRefundFile(
+    ...args: Parameters<LegacyClient["exportSwapRefundFile"]>
+  ): ReturnType<LegacyClient["exportSwapRefundFile"]> {
+    return this.#legacy.exportSwapRefundFile(...args);
+  }
+
+  /** Delegated to the legacy client (migration checkpoint). */
+  importSwapRefundFile(
+    ...args: Parameters<LegacyClient["importSwapRefundFile"]>
+  ): ReturnType<LegacyClient["importSwapRefundFile"]> {
+    return this.#legacy.importSwapRefundFile(...args);
+  }
+
+  /** Delegated to the legacy client (migration checkpoint). */
   recoverSwaps(
     ...args: Parameters<LegacyClient["recoverSwaps"]>
   ): ReturnType<LegacyClient["recoverSwaps"]> {
