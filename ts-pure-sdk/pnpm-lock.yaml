@@ -9,7 +9,7 @@ importers:
   .:
     dependencies:
       '@arkade-os/sdk':
-        specifier: ^0.5.5
+        specifier: '>=0.5.5 <0.5.22'
         version: 0.5.5(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       '@noble/curves':
         specifier: ^2.2.0
