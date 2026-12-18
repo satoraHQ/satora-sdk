@@ -18,13 +18,13 @@ import {
   type IndexerProvider,
   type OperatorProvider,
   Proof,
+  type RelativeTimelock,
   RestIndexerProvider,
   RestOperatorProvider,
   type SignedProof,
   SingleKey,
   setArkPsbtField,
   Transaction,
-  type VHTLC,
   VtxoTaprootTree,
 } from "@arkade-os/sdk";
 import { ripemd160 } from "@noble/hashes/legacy.js";
@@ -96,9 +96,7 @@ export interface ArkadeClaimResult {
 /**
  * Convert seconds to RelativeTimelock format.
  */
-function secondsToTimelock(
-  seconds: number,
-): VHTLC.Options["unilateralClaimDelay"] {
+function secondsToTimelock(seconds: number): RelativeTimelock {
   return {
     type: "seconds" as const,
     value: BigInt(seconds),

@@ -46,13 +46,13 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@arkade-os/sdk": ">=0.5.5 <0.5.22",
+    "@arkade-os/sdk": "^0.5.24",
     "@noble/curves": "^2.2.0",
     "@noble/hashes": "^2.2.0",
     "@scure/base": "^2.0.0",
     "@scure/bip32": "^2.0.1",
     "@scure/bip39": "^2.0.1",
-    "@scure/btc-signer": "^2.0.1",
+    "@scure/btc-signer": "^2.4.1",
     "@zerodev/sdk": "^5.5.0",
     "dexie": "4.4.4",
     "openapi-fetch": "^0.17.0",

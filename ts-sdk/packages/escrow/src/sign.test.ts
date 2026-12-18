@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { Transaction } from "@arkade-os/sdk";
 import { base64, hex } from "@scure/base";
+import { Transaction as BtcTransaction } from "@scure/btc-signer";
 import { describe, expect, it } from "vitest";
 import { signEscrowArkTx, signEscrowCheckpoints } from "./sign.js";
 
@@ -22,9 +23,17 @@ const fixture: Fixture = JSON.parse(
 
 const buyerSk = hex.decode(fixture.buyerSecretKey);
 
-/** Parse with every check on, as any strict PSBT consumer would. */
-function strict(psbtB64: string): Transaction {
-  return Transaction.fromPSBT(base64.decode(psbtB64));
+/**
+ * Parse with every check on, as any strict PSBT consumer would. Uses
+ * @scure/btc-signer directly: since 0.5.24 `@arkade-os/sdk`'s
+ * `Transaction.fromPSBT` repairs a taproot input's witnessScript instead of
+ * rejecting it.
+ */
+function strict(psbtB64: string): BtcTransaction {
+  return BtcTransaction.fromPSBT(
+    base64.decode(psbtB64),
+    Transaction.ARK_TX_OPTS,
+  );
 }
 
 /** The x-only keys that signed input 0 through the script path. */

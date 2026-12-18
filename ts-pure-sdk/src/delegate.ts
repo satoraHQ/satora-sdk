@@ -16,13 +16,13 @@ import {
   networks,
   type OperatorProvider,
   Proof,
+  type RelativeTimelock,
   RestIndexerProvider,
   RestOperatorProvider,
   SingleKey,
   setArkPsbtField,
   type TapLeafScript,
   Transaction,
-  type VHTLC,
   VtxoTaprootTree,
 } from "@arkade-os/sdk";
 import { Address, OutScript, SigHash } from "@scure/btc-signer";
@@ -44,13 +44,12 @@ import { createSdkLogger, type Logger, type LogLevel } from "./logging.js";
 import { PROTOCOL_HEADERS } from "./protocol.js";
 import {
   ARKADE_HTLC_SCRIPT_VERSION_STRICT,
+  type StrictVhtlcOptions,
   StrictVhtlcScript,
 } from "./strict-vhtlc.js";
 import { CLIENT_AGENT } from "./version.js";
 
-function secondsToTimelock(
-  seconds: number,
-): VHTLC.Options["unilateralClaimDelay"] {
+function secondsToTimelock(seconds: number): RelativeTimelock {
   return { type: "seconds" as const, value: BigInt(seconds) };
 }
 
@@ -62,7 +61,7 @@ function parseXOnlyPubKey(pubKeyHex: string): Uint8Array {
 }
 
 function buildVersionedVhtlc(
-  options: VHTLC.Options,
+  options: StrictVhtlcOptions,
   version?: number,
 ): StrictVhtlcScript {
   if (version !== undefined && version !== ARKADE_HTLC_SCRIPT_VERSION_STRICT) {

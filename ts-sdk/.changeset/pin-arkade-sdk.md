@@ -1,5 +1,7 @@
 ---
 "@satora/swap": patch
+"@satora/escrow": patch
+"@satora/escrow-client": patch
 ---
 
-Fix importing `@satora/swap` on a fresh install. `@arkade-os/sdk` 0.5.22 removed the `VHTLCContractHandler` export in a patch release, so `^0.5.5` resolved to a version the package cannot load (`does not provide an export named 'VHTLCContractHandler'`). The range is now `>=0.5.5 <0.5.22`.
+Upgrade `@arkade-os/sdk` to 0.5.24. `@arkade-os/sdk` 0.5.22 removed `VHTLC` and its contract handlers, so a fresh install of `@satora/swap` that resolved `^0.5.5` to 0.5.24 failed on import with "does not provide an export named 'VHTLCContractHandler'". The swap SDK now builds and serializes its Arkade VHTLC itself, in the same format as before, and no longer imports VHTLC from `@arkade-os/sdk`. `@satora/escrow-client` now needs `@arkade-os/sdk` 0.5.24 or later as its peer.

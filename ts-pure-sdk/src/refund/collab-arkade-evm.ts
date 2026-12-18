@@ -21,12 +21,12 @@ import {
   networks,
   type OperatorProvider,
   Proof,
+  type RelativeTimelock,
   RestIndexerProvider,
   RestOperatorProvider,
   SingleKey,
   setArkPsbtField,
   Transaction,
-  type VHTLC,
   VtxoTaprootTree,
 } from "@arkade-os/sdk";
 import { ripemd160 } from "@noble/hashes/legacy.js";
@@ -49,9 +49,7 @@ import {
 const P2A_SCRIPT = new Uint8Array([0x51, 0x02, 0x4e, 0x73]);
 const P2A = { script: P2A_SCRIPT, amount: 0n };
 
-function secondsToTimelock(
-  seconds: number,
-): VHTLC.Options["unilateralClaimDelay"] {
+function secondsToTimelock(seconds: number): RelativeTimelock {
   return { type: "seconds" as const, value: BigInt(seconds) };
 }
 

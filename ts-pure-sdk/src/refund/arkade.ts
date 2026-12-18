@@ -14,10 +14,10 @@ import {
   CSVMultisigTapscript,
   type IndexerProvider,
   type OperatorProvider,
+  type RelativeTimelock,
   RestIndexerProvider,
   RestOperatorProvider,
   SingleKey,
-  type VHTLC,
 } from "@arkade-os/sdk";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import { hex } from "@scure/base";
@@ -81,9 +81,7 @@ export interface ArkadeRefundResult {
 /**
  * Convert seconds to RelativeTimelock format.
  */
-function secondsToTimelock(
-  seconds: number,
-): VHTLC.Options["unilateralClaimDelay"] {
+function secondsToTimelock(seconds: number): RelativeTimelock {
   // Arkade SDK expects blocks or seconds for timelocks.
   // The sequence encoding for seconds requires 512-second granularity.
   return {

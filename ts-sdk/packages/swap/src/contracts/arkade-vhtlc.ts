@@ -7,10 +7,10 @@
  * SDK VHTLC construction, so the mapper and manager stay free of VHTLC internals.
  */
 
-import { VHTLCContractHandler } from "@arkade-os/sdk";
 import {
   ARKADE_HTLC_SCRIPT_VERSION_STRICT,
   StrictVhtlcScript,
+  serializeStrictVhtlcParams,
 } from "@lendasat/lendaswap-sdk-pure";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import { hex } from "@scure/base";
@@ -96,6 +96,6 @@ export function buildArkadeVhtlcRef(input: ArkadeVhtlcInput): ArkadeRef {
     address: input.address,
     preimageHash: strip0x(input.hashLock),
     expectedSats: input.expectedSats,
-    params: VHTLCContractHandler.serializeParams(params),
+    params: serializeStrictVhtlcParams(params),
   };
 }

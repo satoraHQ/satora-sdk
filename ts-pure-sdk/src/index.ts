@@ -386,6 +386,7 @@ export {
   BTC_HTLC_SCRIPT_VERSION_STRICT,
   type StrictVhtlcOptions,
   StrictVhtlcScript,
+  serializeStrictVhtlcParams,
 } from "./strict-vhtlc.js";
 export { SwapVerificationError } from "./swap-verification.js";
 // Token helpers and constants

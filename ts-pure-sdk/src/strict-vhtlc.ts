@@ -6,6 +6,7 @@ import {
   MultisigTapscript,
   type RelativeTimelock,
   type TapLeafScript,
+  timelockToSequence,
   VtxoScript,
 } from "@arkade-os/sdk";
 import { hex } from "@scure/base";
@@ -23,6 +24,28 @@ export interface StrictVhtlcOptions {
   unilateralClaimDelay: RelativeTimelock;
   unilateralRefundDelay: RelativeTimelock;
   unilateralRefundWithoutReceiverDelay: RelativeTimelock;
+}
+
+/**
+ * Serialize VHTLC options to string params, in the format of the `vhtlc`
+ * contract handler that `@arkade-os/sdk` shipped until 0.5.21, so params
+ * stored before the upgrade read the same.
+ */
+export function serializeStrictVhtlcParams(
+  options: StrictVhtlcOptions,
+): Record<string, string> {
+  return {
+    sender: hex.encode(options.sender),
+    receiver: hex.encode(options.receiver),
+    server: hex.encode(options.server),
+    hash: hex.encode(options.preimageHash),
+    refundLocktime: options.refundLocktime.toString(),
+    claimDelay: timelockToSequence(options.unilateralClaimDelay).toString(),
+    refundDelay: timelockToSequence(options.unilateralRefundDelay).toString(),
+    refundNoReceiverDelay: timelockToSequence(
+      options.unilateralRefundWithoutReceiverDelay,
+    ).toString(),
+  };
 }
 
 export class StrictVhtlcScript extends VtxoScript {

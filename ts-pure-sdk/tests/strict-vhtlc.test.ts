@@ -1,6 +1,9 @@
 import { hex } from "@scure/base";
 import { describe, expect, it } from "vitest";
-import { StrictVhtlcScript } from "../src/strict-vhtlc.js";
+import {
+  StrictVhtlcScript,
+  serializeStrictVhtlcParams,
+} from "../src/strict-vhtlc.js";
 import vectors from "./fixtures/strict-vhtlc-vectors.js";
 
 const vector = vectors.strictArkadeVhtlcV1;
@@ -45,5 +48,34 @@ describe("StrictVhtlcScript", () => {
     expect(
       script.address(vector.arkadeHrp, bytes(vector.server)).encode(),
     ).toBe(vector.address);
+  });
+});
+
+describe("serializeStrictVhtlcParams", () => {
+  // Same keys and encoding as the `vhtlc` handler @arkade-os/sdk shipped
+  // until 0.5.21, so params stored before the upgrade read the same.
+  it("serializes in the legacy vhtlc handler format", () => {
+    const params = serializeStrictVhtlcParams({
+      sender: bytes(vector.sender),
+      receiver: bytes(vector.receiver),
+      server: bytes(vector.server),
+      preimageHash: bytes(vector.preimageHash),
+      refundLocktime: 1_700_000_000n,
+      unilateralClaimDelay: { type: "blocks", value: 144n },
+      unilateralRefundDelay: { type: "seconds", value: 1024n },
+      unilateralRefundWithoutReceiverDelay: { type: "seconds", value: 5120n },
+    });
+
+    expect(params).toEqual({
+      sender: vector.sender,
+      receiver: vector.receiver,
+      server: vector.server,
+      hash: vector.preimageHash,
+      refundLocktime: "1700000000",
+      claimDelay: "144",
+      // BIP-68: type flag (1 << 22) | seconds / 512.
+      refundDelay: String((1 << 22) | 2),
+      refundNoReceiverDelay: String((1 << 22) | 10),
+    });
   });
 });
