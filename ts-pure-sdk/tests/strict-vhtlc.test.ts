@@ -1,6 +1,8 @@
+import { type RelativeTimelock, timelockToSequence } from "@arkade-os/sdk";
 import { hex } from "@scure/base";
 import { describe, expect, it } from "vitest";
 import {
+  relativeTimelockToSequence,
   StrictVhtlcScript,
   serializeStrictVhtlcParams,
 } from "../src/strict-vhtlc.js";
@@ -77,5 +79,35 @@ describe("serializeStrictVhtlcParams", () => {
       refundDelay: String((1 << 22) | 2),
       refundNoReceiverDelay: String((1 << 22) | 10),
     });
+  });
+});
+
+describe("relativeTimelockToSequence", () => {
+  it("matches @arkade-os/sdk timelockToSequence", () => {
+    const cases: RelativeTimelock[] = [
+      { type: "blocks", value: 0n },
+      { type: "blocks", value: 144n },
+      { type: "blocks", value: 0xffffn },
+      { type: "seconds", value: 512n },
+      { type: "seconds", value: 86_016n },
+      { type: "seconds", value: 0xffffn * 512n },
+    ];
+    for (const timelock of cases) {
+      expect(relativeTimelockToSequence(timelock)).toBe(
+        timelockToSequence(timelock),
+      );
+    }
+  });
+
+  it("rejects values BIP-68 cannot encode", () => {
+    expect(() =>
+      relativeTimelockToSequence({ type: "blocks", value: 0x10000n }),
+    ).toThrow();
+    expect(() =>
+      relativeTimelockToSequence({ type: "seconds", value: 1000n }),
+    ).toThrow();
+    expect(() =>
+      relativeTimelockToSequence({ type: "blocks", value: -1n }),
+    ).toThrow();
   });
 });

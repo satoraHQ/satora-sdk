@@ -6,7 +6,6 @@ import {
   MultisigTapscript,
   type RelativeTimelock,
   type TapLeafScript,
-  timelockToSequence,
   VtxoScript,
 } from "@arkade-os/sdk";
 import { hex } from "@scure/base";
@@ -40,12 +39,41 @@ export function serializeStrictVhtlcParams(
     server: hex.encode(options.server),
     hash: hex.encode(options.preimageHash),
     refundLocktime: options.refundLocktime.toString(),
-    claimDelay: timelockToSequence(options.unilateralClaimDelay).toString(),
-    refundDelay: timelockToSequence(options.unilateralRefundDelay).toString(),
-    refundNoReceiverDelay: timelockToSequence(
+    claimDelay: relativeTimelockToSequence(
+      options.unilateralClaimDelay,
+    ).toString(),
+    refundDelay: relativeTimelockToSequence(
+      options.unilateralRefundDelay,
+    ).toString(),
+    refundNoReceiverDelay: relativeTimelockToSequence(
       options.unilateralRefundWithoutReceiverDelay,
     ).toString(),
   };
+}
+
+/**
+ * Encode a relative timelock as a BIP-68 sequence number. Same result as
+ * `timelockToSequence` from `@arkade-os/sdk`, kept local so the stored params
+ * format does not depend on an upstream export.
+ */
+export function relativeTimelockToSequence(timelock: RelativeTimelock): number {
+  const value = Number(timelock.value);
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`invalid ${timelock.type} timelock ${timelock.value}`);
+  }
+  if (timelock.type === "blocks") {
+    if (value > 0xffff) {
+      throw new Error(`blocks timelock ${value} exceeds ${0xffff}`);
+    }
+    return value;
+  }
+  if (value % 512 !== 0) {
+    throw new Error(`seconds timelock ${value} is not a multiple of 512`);
+  }
+  if (value > 0xffff * 512) {
+    throw new Error(`seconds timelock ${value} exceeds ${0xffff * 512}`);
+  }
+  return (1 << 22) | (value / 512);
 }
 
 export class StrictVhtlcScript extends VtxoScript {
