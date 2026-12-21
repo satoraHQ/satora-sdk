@@ -2,4 +2,4 @@
 "@lendasat/lendaswap-sdk-pure": patch
 ---
 
-Target backend 0.3.30 in the x-satora-server-version header.
+Sync API types with backend 0.3.30.

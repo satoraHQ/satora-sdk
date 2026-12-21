@@ -8,7 +8,7 @@
 
 ### Patch Changes
 
-- a375c44: Target backend 0.3.34 in the x-satora-server-version header.
+- a375c44: Sync API types with backend 0.3.34.
 - ca9d374: Swaps created by the Rust SDK and restored from the same seed can be claimed,
   including by auto-claim, and their EVM deposits can be exported, refunded and
   recovered. A swap whose claim address no key of the wallet controls fails with
