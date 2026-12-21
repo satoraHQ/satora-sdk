@@ -349,20 +349,38 @@ mod tests {
     #[test]
     fn evm_keys_match_shared_vectors() {
         let vectors: serde_json::Value =
-            serde_json::from_str(include_str!("../../fixtures/evm-deposit-keys.json")).expect("fixture parses");
-        let signer = Signer::from_mnemonic(vectors["mnemonic"].as_str().expect("mnemonic")).expect("signer");
+            serde_json::from_str(include_str!("../../fixtures/evm-deposit-keys.json"))
+                .expect("fixture parses");
+        let signer =
+            Signer::from_mnemonic(vectors["mnemonic"].as_str().expect("mnemonic")).expect("signer");
         assert_eq!(
             signer.derive_wallet_evm_key().expect("wallet key").address,
-            vectors["walletEvmAddress"].as_str().expect("wallet address")
+            vectors["walletEvmAddress"]
+                .as_str()
+                .expect("wallet address")
         );
         for swap in vectors["swaps"].as_array().expect("swaps") {
-            let index = u32::try_from(swap["keyIndex"].as_u64().expect("index")).expect("u32 index");
+            let index =
+                u32::try_from(swap["keyIndex"].as_u64().expect("index")).expect("u32 index");
             let params = signer.derive_swap_params(index).expect("params");
-            assert_eq!(hex::encode(params.secret), swap["swapSecretKey"].as_str().expect("secret"));
+            assert_eq!(
+                hex::encode(params.secret),
+                swap["swapSecretKey"].as_str().expect("secret")
+            );
             let legacy = signer.derive_legacy_evm_key(index).expect("legacy key");
-            assert_eq!(legacy.address, swap["swapKeyEvmAddress"].as_str().expect("swap key address"));
+            assert_eq!(
+                legacy.address,
+                swap["swapKeyEvmAddress"]
+                    .as_str()
+                    .expect("swap key address")
+            );
             let per_swap = signer.derive_evm_key(index).expect("per-swap key");
-            assert_eq!(per_swap.address, swap["perSwapEvmAddress"].as_str().expect("per-swap address"));
+            assert_eq!(
+                per_swap.address,
+                swap["perSwapEvmAddress"]
+                    .as_str()
+                    .expect("per-swap address")
+            );
         }
     }
 
