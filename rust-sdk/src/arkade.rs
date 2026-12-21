@@ -596,6 +596,7 @@ pub use execution::ArkadePending;
 pub use execution::ArkadeSpend;
 pub use execution::ArkadeSpendOptions;
 pub use execution::VhtlcBalance;
+pub(crate) use execution::verify_new_arkade_vhtlc;
 pub use funding::ArkadeFunding;
 pub use offboard::OffboardQuote;
 

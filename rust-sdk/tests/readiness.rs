@@ -38,8 +38,12 @@ fn fixture(direction: &str) -> Value {
 }
 
 /// A creation answer for `direction` that names the deposit address an
-/// EVM-sourced creation at key index 0 sends, as the server does.
+/// EVM-sourced creation at key index 0 sends, and rebuilds the Arkade VHTLC
+/// for Arkade-sourced directions, as the server does.
 fn created(direction: &str) -> Value {
+    if matches!(direction, "arkade_to_evm" | "arkade_to_lightning") {
+        return arkade_vhtlc_response(direction, 0);
+    }
     let mut response = fixture(direction);
     if direction.starts_with("evm_") {
         response["client_evm_address"] = json!(
@@ -133,6 +137,67 @@ fn bitcoin_htlc_response(direction: &str, key_index: u32) -> Value {
     response[server_pk] = json!(server.to_string());
     response["btc_htlc_address"] = json!(htlc.address().unwrap().to_string());
     response
+}
+
+/// An Arkade→EVM or Arkade→Lightning creation response whose VHTLC the client's
+/// keys at `key_index` rebuild, as creation requires. Pass `hash_lock_override`
+/// to build a valid VHTLC for a custom 32-byte hash lock (e.g. a resolved invoice
+/// or a negative test for a server-chosen hash).
+fn arkade_vhtlc_response_for(
+    direction: &str,
+    key_index: u32,
+    hash_lock_override: Option<&str>,
+) -> Value {
+    use bitcoin::hashes::Hash;
+    use bitcoin::hashes::ripemd160;
+    use bitcoin::secp256k1::PublicKey;
+    use lendaswap_sdk::arkade::StrictVhtlcOptions;
+    use lendaswap_sdk::arkade::StrictVhtlcScript;
+    let signer = Signer::from_mnemonic(MNEMONIC).unwrap();
+    let params = signer.derive_swap_params(key_index).unwrap();
+    let sender = PublicKey::from_slice(&params.public_key).unwrap();
+    let receiver =
+        PublicKey::from_slice(&signer.derive_swap_params(998).unwrap().public_key).unwrap();
+    let server =
+        PublicKey::from_slice(&signer.derive_swap_params(999).unwrap().public_key).unwrap();
+    let mut response = fixture(direction);
+    let hash_lock = match hash_lock_override {
+        Some(h) => h.to_owned(),
+        None if direction == "arkade_to_evm" => format!("0x{}", hex::encode(params.hash_lock)),
+        None => response["hash_lock"].as_str().unwrap().to_owned(),
+    };
+    let hash_bytes = hex::decode(hash_lock.trim_start_matches("0x")).unwrap();
+    let options = StrictVhtlcOptions {
+        sender: sender.x_only_public_key().0,
+        receiver: receiver.x_only_public_key().0,
+        server: server.x_only_public_key().0,
+        preimage_hash: ripemd160::Hash::hash(&hash_bytes),
+        refund_locktime: 1_800_000_000,
+        unilateral_claim_delay: bitcoin::Sequence::from_height(21),
+        unilateral_refund_delay: bitcoin::Sequence::from_height(34),
+        unilateral_refund_without_receiver_delay: bitcoin::Sequence::from_height(55),
+    };
+    let script = StrictVhtlcScript::new(options, bitcoin::Network::Regtest).unwrap();
+    response["hash_lock"] = json!(hash_lock);
+    response["sender_pk"] = json!(sender.to_string());
+    response["receiver_pk"] = json!(receiver.to_string());
+    response["arkade_server_pk"] = json!(server.to_string());
+    response["vhtlc_refund_locktime"] = json!(1_800_000_000u64);
+    response["unilateral_claim_delay"] = json!(21);
+    response["unilateral_refund_delay"] = json!(34);
+    response["unilateral_refund_without_receiver_delay"] = json!(55);
+    response["arkade_htlc_script_version"] = json!(1);
+    response["network"] = json!("regtest");
+    if response.get("btc_vhtlc_address").is_some() {
+        response["btc_vhtlc_address"] = json!(script.address().encode());
+    } else {
+        response["arkade_vhtlc_address"] = json!(script.address().encode());
+    }
+    response
+}
+
+fn arkade_vhtlc_response(direction: &str, key_index: u32) -> Value {
+    arkade_vhtlc_response_for(direction, key_index, None)
 }
 
 fn client(server: &MockServer) -> Client {
@@ -346,7 +411,10 @@ async fn arkade_send_uses_current_destination_fields() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/swap/arkade/lightning"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(fixture("arkade_to_lightning")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(arkade_vhtlc_response("arkade_to_lightning", 0)),
+        )
         .expect(2)
         .mount(&server)
         .await;
@@ -1247,6 +1315,274 @@ async fn bitcoin_creation_refuses_an_htlc_address_our_keys_do_not_rebuild() {
 }
 
 #[tokio::test]
+async fn arkade_creation_accepts_a_valid_vhtlc_and_refuses_a_mismatched_one_before_storing() {
+    let evm_target = Address::Evm("0x1111111111111111111111111111111111111111".into());
+    let (_, _, _, arkade_to_evm) = creation_cases(QuoteAmount::Source(100_000))
+        .into_iter()
+        .find(|case| case.1 == "arkade_to_evm")
+        .unwrap();
+    let (_, _, _, arkade_to_lightning) = creation_cases(QuoteAmount::Source(100_000))
+        .into_iter()
+        .find(|case| case.1 == "arkade_to_lightning")
+        .unwrap();
+    for (route, direction, address_field, entry) in [
+        (
+            "arkade/evm",
+            "arkade_to_evm",
+            "btc_vhtlc_address",
+            "create_swap",
+        ),
+        (
+            "arkade/evm",
+            "arkade_to_evm",
+            "btc_vhtlc_address",
+            "create_swap_request",
+        ),
+        (
+            "arkade/lightning",
+            "arkade_to_lightning",
+            "arkade_vhtlc_address",
+            "create_arkade_to_lightning_swap",
+        ),
+        (
+            "arkade/lightning",
+            "arkade_to_lightning",
+            "arkade_vhtlc_address",
+            "create_swap",
+        ),
+        (
+            "arkade/lightning",
+            "arkade_to_lightning",
+            "arkade_vhtlc_address",
+            "create_swap_request",
+        ),
+    ] {
+        // 1. Valid VHTLC address succeeds and stores the swap.
+        let valid = arkade_vhtlc_response(direction, 0);
+        let expected_address = valid[address_field].as_str().unwrap().to_owned();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(format!("/swap/{route}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(valid))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let valid_client = client(&server);
+        let created_swap = match (direction, entry) {
+            ("arkade_to_evm", "create_swap") => {
+                valid_client
+                    .create_swap(
+                        lendaswap_sdk::types::KnownChain::Arkade,
+                        TokenId::Btc,
+                        TokenId::UsdcArbitrum,
+                        QuoteAmount::Source(100_000),
+                        Some(evm_target.clone()),
+                        None,
+                    )
+                    .await
+            }
+            ("arkade_to_evm", _) => {
+                valid_client
+                    .create_swap_request(arkade_to_evm.clone(), Default::default())
+                    .await
+            }
+            ("arkade_to_lightning", "create_arkade_to_lightning_swap") => {
+                valid_client
+                    .create_arkade_to_lightning_swap(LightningDestination::Invoice(invoice(
+                        "lnd_hold_22",
+                    )))
+                    .await
+            }
+            ("arkade_to_lightning", "create_swap") => {
+                valid_client
+                    .create_swap(
+                        lendaswap_sdk::types::KnownChain::Arkade,
+                        TokenId::Btc,
+                        TokenId::Btc,
+                        QuoteAmount::Target(100_000),
+                        Some(Address::Lightning("merchant@example.com".into())),
+                        None,
+                    )
+                    .await
+            }
+            _ => {
+                valid_client
+                    .create_swap_request(arkade_to_lightning.clone(), Default::default())
+                    .await
+            }
+        }
+        .unwrap_or_else(|err| panic!("{direction}/{entry}: {err:?}"));
+        assert_eq!(
+            created_swap.funding,
+            SwapFunding::ArkadeAddress {
+                address: expected_address,
+            },
+            "{direction}/{entry}"
+        );
+        assert_eq!(
+            valid_client.list_all_swaps().unwrap().len(),
+            1,
+            "{direction}/{entry}"
+        );
+
+        // 2. Tampered VHTLC address fails with Error::InvalidSwap and stores nothing.
+        let mut tampered = arkade_vhtlc_response(direction, 0);
+        tampered[address_field] = arkade_vhtlc_response(direction, 1)[address_field].clone();
+        let tampered_id = tampered["id"].as_str().unwrap().to_owned();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(format!("/swap/{route}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(tampered))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let tampered_client = client(&server);
+        let refused = match (direction, entry) {
+            ("arkade_to_evm", "create_swap") => {
+                tampered_client
+                    .create_swap(
+                        lendaswap_sdk::types::KnownChain::Arkade,
+                        TokenId::Btc,
+                        TokenId::UsdcArbitrum,
+                        QuoteAmount::Source(100_000),
+                        Some(evm_target.clone()),
+                        None,
+                    )
+                    .await
+            }
+            ("arkade_to_evm", _) => {
+                tampered_client
+                    .create_swap_request(arkade_to_evm.clone(), Default::default())
+                    .await
+            }
+            ("arkade_to_lightning", "create_arkade_to_lightning_swap") => {
+                tampered_client
+                    .create_arkade_to_lightning_swap(LightningDestination::Invoice(invoice(
+                        "lnd_hold_22",
+                    )))
+                    .await
+            }
+            ("arkade_to_lightning", "create_swap") => {
+                tampered_client
+                    .create_swap(
+                        lendaswap_sdk::types::KnownChain::Arkade,
+                        TokenId::Btc,
+                        TokenId::Btc,
+                        QuoteAmount::Target(100_000),
+                        Some(Address::Lightning("merchant@example.com".into())),
+                        None,
+                    )
+                    .await
+            }
+            _ => {
+                tampered_client
+                    .create_swap_request(arkade_to_lightning.clone(), Default::default())
+                    .await
+            }
+        }
+        .unwrap_err();
+        assert!(
+            matches!(&refused, Error::InvalidSwap(message) if message.contains("address mismatch")),
+            "{direction}/{entry}: {refused:?}"
+        );
+        assert!(
+            tampered_client.list_all_swaps().unwrap().is_empty(),
+            "{direction}/{entry}: nothing must be stored on mismatch"
+        );
+        assert!(
+            tampered_client
+                .get_stored_swap(&tampered_id)
+                .unwrap()
+                .is_none(),
+            "{direction}/{entry}: swap id must not be stored"
+        );
+    }
+}
+
+#[tokio::test]
+async fn arkade_creation_refuses_rogue_vhtlc_terms_before_storing() {
+    let (_, _, _, arkade_to_evm) = creation_cases(QuoteAmount::Source(100_000))
+        .into_iter()
+        .find(|case| case.1 == "arkade_to_evm")
+        .unwrap();
+    let (_, _, _, arkade_to_lightning) = creation_cases(QuoteAmount::Source(100_000))
+        .into_iter()
+        .find(|case| case.1 == "arkade_to_lightning")
+        .unwrap();
+
+    for (route, direction, request) in [
+        ("arkade/evm", "arkade_to_evm", arkade_to_evm.clone()),
+        (
+            "arkade/lightning",
+            "arkade_to_lightning",
+            arkade_to_lightning.clone(),
+        ),
+    ] {
+        // Consistent VHTLC derived from a different sender key (index 1 instead of 0).
+        let wrong_sender = arkade_vhtlc_response(direction, 1);
+        // Legacy / unsupported script version.
+        let mut wrong_version = arkade_vhtlc_response(direction, 0);
+        wrong_version["arkade_htlc_script_version"] = json!(0);
+        // Zero refund locktime.
+        let mut zero_locktime = arkade_vhtlc_response(direction, 0);
+        zero_locktime["vhtlc_refund_locktime"] = json!(0);
+
+        for (label, response, expected_substring) in [
+            ("wrong_sender", wrong_sender, "signer public key mismatch"),
+            (
+                "wrong_version",
+                wrong_version,
+                "unsupported Arkade script version",
+            ),
+            ("zero_locktime", zero_locktime, "refund locktime"),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path(format!("/swap/{route}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(response))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let client = client(&server);
+            let err = client
+                .create_swap_request(request.clone(), Default::default())
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, Error::InvalidSwap(message) if message.contains(expected_substring)),
+                "{direction}/{label}: {err:?}"
+            );
+            assert!(
+                client.list_all_swaps().unwrap().is_empty(),
+                "{direction}/{label}: nothing must be stored"
+            );
+        }
+    }
+
+    // Arkade→EVM: a self-consistent VHTLC derived from a server-chosen hash_lock
+    // instead of the client's seed-derived preimage hash must also be refused.
+    let rogue_hash_response =
+        arkade_vhtlc_response_for("arkade_to_evm", 0, Some(&format!("0x{}", "44".repeat(32))));
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/swap/arkade/evm"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(rogue_hash_response))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client(&server);
+    let err = client
+        .create_swap_request(arkade_to_evm, Default::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, Error::InvalidSwap(message) if message.contains("seed-derived preimage")),
+        "arkade_to_evm/rogue_hash: {err:?}"
+    );
+    assert!(client.list_all_swaps().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn discovery_endpoints_decode_the_current_schema() {
     let server = MockServer::start().await;
     let responses = [
@@ -1926,7 +2262,11 @@ async fn lightning_payout_refuses_a_hash_lock_its_invoice_does_not_pay() {
             ("lnd_hold_index_0", own.to_uppercase(), false),
         ] {
             let server = MockServer::start().await;
-            let mut response = created(direction);
+            let mut response = if direction == "arkade_to_lightning" {
+                arkade_vhtlc_response_for(direction, 0, Some(&hash_lock))
+            } else {
+                created(direction)
+            };
             response["client_lightning_invoice"] = json!(invoice(invoice_name));
             response["hash_lock"] = json!(hash_lock);
             Mock::given(method("POST"))

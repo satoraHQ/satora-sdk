@@ -150,6 +150,17 @@ impl Client {
     /// Lightning addresses and LNURLs the server resolves the invoice, so only its
     /// agreement with the hash lock is checked.
     ///
+    /// For Arkade→EVM and Arkade→Lightning the VHTLC is rebuilt from this client's
+    /// refund key, the swap's hash lock and the server's keys and timelocks before
+    /// anything is stored. [`Error::InvalidSwap`] refuses a hash lock that does not
+    /// match this client's preimage (Arkade→EVM) or the invoice's payment hash
+    /// (Arkade→Lightning), a `sender_pk` other than this client's key, an unknown
+    /// network, an unsupported script version, a zero refund locktime or unilateral
+    /// delay, an invalid source amount, or a `btc_vhtlc_address`/`arkade_vhtlc_address`
+    /// other than the rebuilt one; [`Error::Decode`] refuses a key, hash lock, locktime,
+    /// delay or amount that does not parse. Nothing is stored on refusal; never fund
+    /// that address.
+    ///
     /// For Bitcoin→Arkade and Bitcoin→EVM the HTLC is rebuilt from the client's
     /// keys and the response, as `Self::bitcoin_htlc` on native targets does.
     /// [`Error::InvalidSwap`] refuses a hash lock that is not HASH160 of this client's
@@ -507,6 +518,8 @@ impl Client {
                         ));
                     }
                 }
+                #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+                crate::arkade::verify_new_arkade_vhtlc(&response, &params)?;
                 self.persist_swap_with_metadata(index, response.clone(), metadata.clone())
                     .await?;
                 if let Some(sent) = &deposit_address {

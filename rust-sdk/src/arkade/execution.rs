@@ -300,6 +300,151 @@ fn key(value: &str) -> Result<XOnlyPublicKey> {
     }
 }
 
+fn build_arkade_htlc(
+    response: &GetSwapResponse,
+    params: &crate::signer::SwapParams,
+) -> Result<ArkadeHtlc> {
+    let own = key(&hex::encode(params.public_key))?;
+    let is_receiver = matches!(
+        response,
+        GetSwapResponse::BtcToArkade(_)
+            | GetSwapResponse::EvmToArkade(_)
+            | GetSwapResponse::LightningToArkade(_)
+    );
+    if !is_receiver
+        && !matches!(
+            response,
+            GetSwapResponse::ArkadeToEvm(_) | GetSwapResponse::ArkadeToLightning(_)
+        )
+    {
+        return Err(invalid("swap has no Arkade HTLC"));
+    }
+    let btc = matches!(response, GetSwapResponse::BtcToArkade(_));
+    let value = serde_json::to_value(response).map_err(decode)?;
+    let string = |field: &str| {
+        value[field]
+            .as_str()
+            .ok_or_else(|| invalid(format!("missing {field}")))
+    };
+    let uint = |field: &str| {
+        value[field]
+            .as_u64()
+            .ok_or_else(|| invalid(format!("invalid {field}")))
+    };
+    let network = match string("network")? {
+        "bitcoin" | "mainnet" => Network::Bitcoin,
+        "regtest" => Network::Regtest,
+        "signet" => Network::Signet,
+        "testnet" => Network::Testnet,
+        _ => return Err(invalid("unknown Arkade network")),
+    };
+    if uint("arkade_htlc_script_version")? != 1 {
+        return Err(invalid("unsupported Arkade script version"));
+    }
+    let raw = hex::decode(string("hash_lock")?.trim_start_matches("0x")).map_err(decode)?;
+    let preimage_hash = match raw.len() {
+        20 => ripemd160::Hash::from_slice(&raw).map_err(decode)?,
+        32 => ripemd160::Hash::hash(&raw),
+        _ => return Err(invalid("invalid Arkade hash lock")),
+    };
+    if is_receiver
+        && preimage_hash.to_byte_array() != hash160::Hash::hash(&params.preimage).to_byte_array()
+    {
+        return Err(invalid("Arkade preimage hash mismatch"));
+    }
+    let (sender, receiver) = if btc {
+        (key(string("server_vhtlc_pk")?)?, own)
+    } else {
+        (key(string("sender_pk")?)?, key(string("receiver_pk")?)?)
+    };
+    if if is_receiver { receiver } else { sender } != own {
+        return Err(invalid("Arkade signer public key mismatch"));
+    }
+    let sequence = |field| -> Result<Sequence> {
+        parse_sequence_number(i64::try_from(uint(field)?).map_err(decode)?).map_err(decode)
+    };
+    let options = StrictVhtlcOptions {
+        sender,
+        receiver,
+        server: key(string("arkade_server_pk")?)?,
+        preimage_hash,
+        refund_locktime: u32::try_from(uint("vhtlc_refund_locktime")?).map_err(decode)?,
+        unilateral_claim_delay: sequence("unilateral_claim_delay")?,
+        unilateral_refund_delay: sequence("unilateral_refund_delay")?,
+        unilateral_refund_without_receiver_delay: sequence(
+            "unilateral_refund_without_receiver_delay",
+        )?,
+    };
+    let script = StrictVhtlcScript::new(options.clone(), network)?;
+    let address = value
+        .get("btc_vhtlc_address")
+        .or_else(|| value.get("arkade_vhtlc_address"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| invalid("Arkade HTLC address missing"))?;
+    if script.address().encode() != address {
+        return Err(invalid("Arkade HTLC address mismatch"));
+    }
+    let expected_amount = Amount::from_sat(
+        string(if is_receiver {
+            "target_amount"
+        } else {
+            "source_amount"
+        })?
+        .parse()
+        .map_err(decode)?,
+    );
+    if expected_amount == Amount::ZERO || expected_amount > Amount::MAX_MONEY {
+        return Err(invalid("invalid Arkade swap amount"));
+    }
+    Ok(ArkadeHtlc {
+        options,
+        script,
+        network,
+        is_receiver,
+        expected_amount,
+    })
+}
+
+/// Reconstruct and verify the Arkade VHTLC deposit address for a newly created
+/// Arkade-sourced swap (`ArkadeToEvm` or `ArkadeToLightning`) before anything is
+/// persisted or returned to the caller.
+pub(crate) fn verify_new_arkade_vhtlc(
+    response: &GetSwapResponse,
+    params: &crate::signer::SwapParams,
+) -> Result<()> {
+    if !matches!(
+        response,
+        GetSwapResponse::ArkadeToEvm(_) | GetSwapResponse::ArkadeToLightning(_)
+    ) {
+        return Ok(());
+    }
+    let htlc = build_arkade_htlc(response, params)?;
+    match response {
+        GetSwapResponse::ArkadeToEvm(r) => {
+            let raw = hex::decode(r.hash_lock.trim_start_matches("0x")).map_err(decode)?;
+            let expected_hash160 = hash160::Hash::hash(&params.preimage).to_byte_array();
+            let matches_hash = match raw.len() {
+                32 => raw.as_slice() == params.hash_lock,
+                20 => raw.as_slice() == expected_hash160,
+                _ => false,
+            };
+            if !matches_hash || htlc.options.preimage_hash.to_byte_array() != expected_hash160 {
+                return Err(invalid(
+                    "swap hash lock does not match the seed-derived preimage",
+                ));
+            }
+        }
+        GetSwapResponse::ArkadeToLightning(r) => {
+            let payment_hash = crate::client::invoice_payment_hash(&r.client_lightning_invoice)?;
+            if htlc.options.preimage_hash != ripemd160::Hash::hash(&payment_hash) {
+                return Err(invalid(crate::client::INVOICE_HASH_MISMATCH));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 impl Client {
     /// Reconstruct any swap's Arkade side and verify its address and locally owned key.
     pub fn arkade_htlc(&self, id: &str) -> Result<ArkadeHtlc> {
@@ -311,106 +456,7 @@ impl Client {
             .as_ref()
             .ok_or_else(|| invalid("signer missing"))?
             .derive_swap_params(stored.key_index)?;
-        let own = key(&hex::encode(params.public_key))?;
-        let is_receiver = matches!(
-            stored.response,
-            GetSwapResponse::BtcToArkade(_)
-                | GetSwapResponse::EvmToArkade(_)
-                | GetSwapResponse::LightningToArkade(_)
-        );
-        if !is_receiver
-            && !matches!(
-                stored.response,
-                GetSwapResponse::ArkadeToEvm(_) | GetSwapResponse::ArkadeToLightning(_)
-            )
-        {
-            return Err(invalid("swap has no Arkade HTLC"));
-        }
-        let btc = matches!(stored.response, GetSwapResponse::BtcToArkade(_));
-        let value = serde_json::to_value(&stored.response).map_err(decode)?;
-        let string = |field: &str| {
-            value[field]
-                .as_str()
-                .ok_or_else(|| invalid(format!("missing {field}")))
-        };
-        let uint = |field: &str| {
-            value[field]
-                .as_u64()
-                .ok_or_else(|| invalid(format!("invalid {field}")))
-        };
-        let network = match string("network")? {
-            "bitcoin" | "mainnet" => Network::Bitcoin,
-            "regtest" => Network::Regtest,
-            "signet" => Network::Signet,
-            "testnet" => Network::Testnet,
-            _ => return Err(invalid("unknown Arkade network")),
-        };
-        if uint("arkade_htlc_script_version")? != 1 {
-            return Err(invalid("unsupported Arkade script version"));
-        }
-        let raw = hex::decode(string("hash_lock")?.trim_start_matches("0x")).map_err(decode)?;
-        let preimage_hash = match raw.len() {
-            20 => ripemd160::Hash::from_slice(&raw).map_err(decode)?,
-            32 => ripemd160::Hash::hash(&raw),
-            _ => return Err(invalid("invalid Arkade hash lock")),
-        };
-        if is_receiver
-            && preimage_hash.to_byte_array()
-                != hash160::Hash::hash(&params.preimage).to_byte_array()
-        {
-            return Err(invalid("Arkade preimage hash mismatch"));
-        }
-        let (sender, receiver) = if btc {
-            (key(string("server_vhtlc_pk")?)?, own)
-        } else {
-            (key(string("sender_pk")?)?, key(string("receiver_pk")?)?)
-        };
-        if if is_receiver { receiver } else { sender } != own {
-            return Err(invalid("Arkade signer public key mismatch"));
-        }
-        let sequence = |field| -> Result<Sequence> {
-            parse_sequence_number(i64::try_from(uint(field)?).map_err(decode)?).map_err(decode)
-        };
-        let options = StrictVhtlcOptions {
-            sender,
-            receiver,
-            server: key(string("arkade_server_pk")?)?,
-            preimage_hash,
-            refund_locktime: u32::try_from(uint("vhtlc_refund_locktime")?).map_err(decode)?,
-            unilateral_claim_delay: sequence("unilateral_claim_delay")?,
-            unilateral_refund_delay: sequence("unilateral_refund_delay")?,
-            unilateral_refund_without_receiver_delay: sequence(
-                "unilateral_refund_without_receiver_delay",
-            )?,
-        };
-        let script = StrictVhtlcScript::new(options.clone(), network)?;
-        let address = value
-            .get("btc_vhtlc_address")
-            .or_else(|| value.get("arkade_vhtlc_address"))
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| invalid("Arkade HTLC address missing"))?;
-        if script.address().encode() != address {
-            return Err(invalid("Arkade HTLC address mismatch"));
-        }
-        let expected_amount = Amount::from_sat(
-            string(if is_receiver {
-                "target_amount"
-            } else {
-                "source_amount"
-            })?
-            .parse()
-            .map_err(decode)?,
-        );
-        if expected_amount == Amount::ZERO || expected_amount > Amount::MAX_MONEY {
-            return Err(invalid("invalid Arkade swap amount"));
-        }
-        Ok(ArkadeHtlc {
-            options,
-            script,
-            network,
-            is_receiver,
-            expected_amount,
-        })
+        build_arkade_htlc(&stored.response, &params)
     }
 
     pub async fn vhtlc_balance(

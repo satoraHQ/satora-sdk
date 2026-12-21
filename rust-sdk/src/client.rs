@@ -902,10 +902,11 @@ impl Client {
     /// [`Self::create_swap`] accepts Lightning addresses and LNURLs; invoices
     /// need this method or [`Self::create_swap_request`].
     ///
-    /// A hash lock that is not the payment hash of the returned invoice, or a
-    /// returned invoice other than the supplied one, is refused with
-    /// [`Error::InvalidSwap`] before anything is stored, as
-    /// [`Self::create_swap_request`] describes.
+    /// A hash lock that is not the payment hash of the returned invoice, a
+    /// returned invoice other than the supplied one, or an `arkade_vhtlc_address`
+    /// that does not match the VHTLC rebuilt from that hash lock and this client's
+    /// refund key is refused with [`Error::InvalidSwap`] before anything is stored,
+    /// as [`Self::create_swap_request`] describes.
     #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
     pub async fn create_arkade_to_lightning_swap(
         &self,
