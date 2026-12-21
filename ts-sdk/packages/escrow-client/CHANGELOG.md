@@ -1,5 +1,19 @@
 # @satora/escrow-client
 
+## 15.0.7
+
+### Patch Changes
+
+- a828a67: Upgrade `@arkade-os/sdk` to 0.5.24. `@arkade-os/sdk` 0.5.22 removed `VHTLC` and its contract handlers, so a fresh install of `@satora/swap` that resolved `^0.5.5` to 0.5.24 failed on import with "does not provide an export named 'VHTLCContractHandler'". The swap SDK now builds and serializes its Arkade VHTLC itself, in the same format as before, and no longer imports VHTLC from `@arkade-os/sdk`. `@satora/escrow-client` now needs `@arkade-os/sdk` 0.5.24 or later as its peer.
+- Updated dependencies [a375c44]
+- Updated dependencies [ca9d374]
+- Updated dependencies [a828a67]
+- Updated dependencies [86b867a]
+- Updated dependencies [4528859]
+- Updated dependencies [6dc6268]
+  - @satora/swap@1.15.0
+  - @satora/escrow@0.1.4
+
 ## 15.0.6
 
 ### Patch Changes

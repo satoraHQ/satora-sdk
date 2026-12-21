@@ -1,5 +1,23 @@
 # @satora/swap
 
+## 1.15.0
+
+### Minor Changes
+
+- 6dc6268: Refund files for on-chain Bitcoin-funded swaps (`bitcoin_to_lightning`, `bitcoin_to_evm`, `btc_to_arkade`). `exportSwapRefundFile(swapId)` returns versioned JSON (`satora-swap-refund` v1) with that swap's own refund key, its HTLC terms, network and API URL, never the wallet mnemonic. `importSwapRefundFile(data)` checks that the keys rebuild the HTLC address and stores the swap, so `refundSwap` can refund it from any client after the timelock; a swap already stored under another key is never overwritten. `parseSwapRefundFile` checks a file without storing it, and `swapRefundTerms` returns what `buildOnchainRefundTransaction` needs, so a refund can be built from a file without a `Client` or the swap API.
+
+### Patch Changes
+
+- a375c44: Target backend 0.3.34 in the x-satora-server-version header.
+- ca9d374: Swaps created by the Rust SDK and restored from the same seed can be claimed,
+  including by auto-claim, and their EVM deposits can be exported, refunded and
+  recovered. A swap whose claim address no key of the wallet controls fails with
+  `ClaimAddressNotControlledError` and is handed to `onActionRequired` once
+  instead of being retried.
+- a828a67: Upgrade `@arkade-os/sdk` to 0.5.24. `@arkade-os/sdk` 0.5.22 removed `VHTLC` and its contract handlers, so a fresh install of `@satora/swap` that resolved `^0.5.5` to 0.5.24 failed on import with "does not provide an export named 'VHTLCContractHandler'". The swap SDK now builds and serializes its Arkade VHTLC itself, in the same format as before, and no longer imports VHTLC from `@arkade-os/sdk`. `@satora/escrow-client` now needs `@arkade-os/sdk` 0.5.24 or later as its peer.
+- 86b867a: Payment funding checks and payment claims now accept Bitcoin relay floors below 1 sat/vB instead of rounding them up to 1. The relay floor is the higher of the configured Electrum server's (Satora's Fulcrum on mainnet) and the explorers' `/v1/fees/precise` minimum, so it still rises when full mempools purge; a zero answer counts as unknown. An automatic payment claim whose surplus cannot reach the target rate now pays the most the surplus allows, as long as that meets the relay floor, instead of refusing. A caller's explicit rate is never lowered.
+- 4528859: The README and the on-chain to Arkade example wait for swap status with `subscribeToSwaps` instead of polling `getSwap` on a fixed interval. The README describes a polling fallback with backoff, `getBulkStatus` for many swaps, and caching quotes instead of polling them.
+
 ## 1.14.1
 
 ### Patch Changes
