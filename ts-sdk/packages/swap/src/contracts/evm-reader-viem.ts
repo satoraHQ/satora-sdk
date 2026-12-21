@@ -418,15 +418,10 @@ export function createEvmRpcReader(
 
 /**
  * Per-chain `eth_getLogs` span caps of the providers a chain is read through.
- * Ethereum, Polygon, Arbitrum: Alchemy rejects ranges over 10,000 blocks on
- * pay-as-you-go plans, and public nodes cap them too.
  * Rootstock: the public nodes serve no `eth_getLogs` at all, and the keyed
  * rpc.rootstock.io endpoint an operator supplies caps a query at 2000 blocks.
  */
 export const EVM_LOG_RANGE_LIMITS: Record<number, bigint> = {
-  1: 10_000n,
-  137: 10_000n,
-  42161: 10_000n,
   30: 2000n,
   31: 2000n,
 };
