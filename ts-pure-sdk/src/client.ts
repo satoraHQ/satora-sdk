@@ -2401,8 +2401,9 @@ export class Client {
   }
 
   /**
-   * Gets the current key index from storage.
-   * @returns The current key index, or 0 if no storage is configured.
+   * Gets the next key index.
+   * @returns The index from wallet storage, or the one held in memory if no
+   * wallet storage is configured.
    */
   async getKeyIndex(): Promise<number> {
     if (this.#signerStorage) {
@@ -3394,8 +3395,9 @@ export class Client {
    * to that wallet. For each recovered swap, re-derives the keys using the
    * swap's derivation index and stores it locally.
    *
-   * After recovery, the key index is set to `next_index` so that new swaps
-   * don't reuse derivation indices.
+   * The key index is raised to the server's `next_index` before any recovered
+   * swap is stored, and never lowered, so that new swaps don't reuse derivation
+   * indices even if storing fails.
    *
    * A swap already stored keeps its stored copy if the server's index derives
    * other keys than the stored ones, or if the server's copy fails the checks
