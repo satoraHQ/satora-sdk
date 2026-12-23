@@ -1,5 +1,11 @@
 # @satora/swap
 
+## 1.15.2
+
+### Patch Changes
+
+- e3cc891: Maintenance release: refresh bundled defaults.
+
 ## 1.15.1
 
 ### Patch Changes
