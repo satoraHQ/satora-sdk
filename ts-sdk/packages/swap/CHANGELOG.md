@@ -1,5 +1,18 @@
 # @satora/swap
 
+## 1.15.2
+
+### Patch Changes
+
+- e3cc891: Maintenance release: refresh bundled defaults.
+
+## 1.15.1
+
+### Patch Changes
+
+- fb82bea: Seed recovery advances the key index before storing recovered swaps, so new
+  swaps cannot reuse the keys of swaps that were just recovered.
+
 ## 1.15.0
 
 ### Minor Changes

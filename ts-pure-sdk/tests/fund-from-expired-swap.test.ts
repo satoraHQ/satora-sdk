@@ -215,3 +215,88 @@ it("links a retry to the expired swap's account during seed recovery", async () 
   expect(key.address.toLowerCase()).toBe(depositor.toLowerCase());
   expect(key.keyIndex).toBe(0);
 });
+
+describe("seed recovery linking under concurrent writes", () => {
+  const RETRY_ID = "3d41d067-cc82-4ddc-9f4e-e49a82b65a33";
+  const USER_OP = `0x${"77".repeat(32)}`;
+
+  async function recovering(storage: InMemorySwapStorage) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          swaps: responses,
+          highest_index: 1,
+          next_index: 2,
+          scanned_until: 1,
+          complete: true,
+        }),
+      ),
+    );
+    const client = await Client.builder()
+      .withBaseUrl("https://api.test")
+      .withMnemonic(mnemonic)
+      .withSwapStorage(storage)
+      .withSignerStorage(new InMemoryWalletStorage())
+      .build();
+    const expired = client.deriveSwapParamsAtIndex(0);
+    const retry = client.deriveSwapParamsAtIndex(1);
+    const depositor = deriveEvmAddress(expired.secretKey);
+    responses = [
+      {
+        ...swapResponse({ clientEvmAddress: depositor, gasless: true }),
+        status: "expired",
+        index: 0,
+        evm_hash_lock: bytesToHex(expired.preimageHash),
+      },
+      {
+        ...swapResponse({ clientEvmAddress: depositor, gasless: true }),
+        id: RETRY_ID,
+        index: 1,
+        evm_hash_lock: bytesToHex(retry.preimageHash),
+      },
+    ];
+    return { client, depositor };
+  }
+  let responses: unknown[] = [];
+
+  it("keeps a funding operation recorded after recovery read the record", async () => {
+    // A funding write lands between recovery's scan and its link write.
+    class RacingStorage extends InMemorySwapStorage {
+      override async getAll(): Promise<StoredSwap[]> {
+        const snapshot = await super.getAll();
+        const current = await this.get(RETRY_ID);
+        if (current)
+          await this.store({ ...current, evmFundingUserOpHash: USER_OP });
+        return snapshot;
+      }
+    }
+    const storage = new RacingStorage();
+    const { client, depositor } = await recovering(storage);
+    await client.recoverSwaps();
+    const stored = (await storage.get(RETRY_ID))!;
+    expect(stored.evmFundingUserOpHash).toBe(USER_OP);
+    expect(deriveEvmAddress(stored.evmDepositorSecretKey!)).toBe(depositor);
+    expect(stored.evmDepositorKeyIndex).toBe(0);
+  });
+
+  it.each([
+    "getAll",
+    "store",
+  ] as const)("advances the key index even when %s fails", async (method) => {
+    // Linking reads every record; storing recovered swaps writes them.
+    class FailingStorage extends InMemorySwapStorage {
+      override async getAll(): Promise<StoredSwap[]> {
+        if (method === "getAll") throw new Error("storage unavailable");
+        return super.getAll();
+      }
+      override async store(swap: StoredSwap): Promise<void> {
+        if (method === "store") throw new Error("storage unavailable");
+        return super.store(swap);
+      }
+    }
+    const { client } = await recovering(new FailingStorage());
+    await expect(client.recoverSwaps()).rejects.toThrow("storage unavailable");
+    expect(await client.getKeyIndex()).toBe(2);
+  });
+});

@@ -2788,6 +2788,16 @@
               }
             }
           },
+          "429": {
+            "description": "Too many requests from this client, or too many fresh lookups for this swap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal server error",
             "content": {
