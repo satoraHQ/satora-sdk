@@ -10,7 +10,7 @@ import { bytesToHex } from "../signer/index.js";
 import { ARKADE_HTLC_SCRIPT_VERSION_STRICT } from "../strict-vhtlc.js";
 import { assertAddressEchoed } from "../swap-verification.js";
 import { fundingTermsOf } from "./funding-terms.js";
-import { retryOnHashCollision } from "./retry.js";
+import { createFailed, retryOnHashCollision } from "./retry.js";
 import type {
   CreateSwapContext,
   EvmToArkadeSwapGenericOptions,
@@ -62,7 +62,11 @@ export async function createEvmToArkadeSwapGeneric(
       ? deriveEvmAddress(swapParams.secretKey)
       : options.userAddress;
 
-    const { data, error } = await ctx.apiClient.POST("/swap/evm/arkade", {
+    const {
+      data,
+      error,
+      response: http,
+    } = await ctx.apiClient.POST("/swap/evm/arkade", {
       body: {
         hash_lock: hashLock,
         receiver_pk: receiverPk,
@@ -89,7 +93,7 @@ export async function createEvmToArkadeSwapGeneric(
     });
 
     if (error) {
-      throw new Error(`Failed to create swap: ${JSON.stringify(error)}`);
+      throw createFailed(error, http.status);
     }
     if (!data) {
       throw new Error("No swap data returned");

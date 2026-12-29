@@ -14,6 +14,7 @@ import {
   checkedLightningPaymentHash,
   normalizeHash,
 } from "../swap-verification.js";
+import { createFailed, retryOnHashCollision } from "./retry.js";
 import type {
   ArkadeToLightningSwapOptions,
   ArkadeToLightningSwapResult,
@@ -44,7 +45,9 @@ import type {
  * Unlike the other directions, the swap's hash lock is the invoice's
  * payment hash — the derived swap key is only used for the refund path
  * (`refund_pk`), so a duplicate-hash 409 is not retried with a new key:
- * it means this exact invoice already has a swap.
+ * it means this exact invoice already has a swap. A 409 saying the key
+ * index is taken (`user_id_in_use`) is retried at the next index with the
+ * same invoice.
  *
  * Before the swap is stored or returned, `hash_lock` is checked to be the
  * payment hash of `client_lightning_invoice`, and that invoice to pay the
@@ -101,44 +104,58 @@ export async function createArkadeToLightningSwap(
     invoicePaymentHash(options.lightningInvoice);
   }
 
-  const swapParams = await ctx.deriveSwapParams();
-  const refundPk = bytesToHex(swapParams.publicKey);
-  const userId = bytesToHex(swapParams.userId);
+  return retryOnHashCollision(
+    ctx,
+    async () => {
+      const swapParams = await ctx.deriveSwapParams();
+      const refundPk = bytesToHex(swapParams.publicKey);
+      const userId = bytesToHex(swapParams.userId);
 
-  const body = {
-    lightning_invoice: options.lightningInvoice,
-    lightning_address: options.lightningAddress,
-    lnurl: options.lnurl,
-    source_amount_sats: options.sourceAmountSats,
-    target_amount_sats: options.targetAmountSats,
-    refund_pk: refundPk,
-    user_id: userId,
-    arkade_htlc_script_version: ARKADE_HTLC_SCRIPT_VERSION_STRICT,
-    referral_code: options.referralCode ?? ctx.referralCode,
-    extra_fees: options.extraFees,
-    promo_code: options.promoCode,
-  };
+      const body = {
+        lightning_invoice: options.lightningInvoice,
+        lightning_address: options.lightningAddress,
+        lnurl: options.lnurl,
+        source_amount_sats: options.sourceAmountSats,
+        target_amount_sats: options.targetAmountSats,
+        refund_pk: refundPk,
+        user_id: userId,
+        arkade_htlc_script_version: ARKADE_HTLC_SCRIPT_VERSION_STRICT,
+        referral_code: options.referralCode ?? ctx.referralCode,
+        extra_fees: options.extraFees,
+        promo_code: options.promoCode,
+      };
 
-  const { data, error } = await ctx.apiClient.POST("/swap/arkade/lightning", {
-    body,
-  });
-  if (error) {
-    throw new Error(`Failed to create swap: ${JSON.stringify(error)}`);
-  }
-  if (!data) {
-    throw new Error("No swap data returned");
-  }
+      const {
+        data,
+        error,
+        response: http,
+      } = await ctx.apiClient.POST("/swap/arkade/lightning", {
+        body,
+      });
+      if (error) {
+        throw createFailed(error, http.status);
+      }
+      if (!data) {
+        throw new Error("No swap data returned");
+      }
 
-  const { hash } = checkedLightningPaymentHash(options, data);
-  assertFixedLockAmount(options, data);
-  assertArkadeToLightningVhtlc(data, normalizeHash(hash), swapParams.publicKey);
+      const { hash } = checkedLightningPaymentHash(options, data);
+      assertFixedLockAmount(options, data);
+      assertArkadeToLightningVhtlc(
+        data,
+        normalizeHash(hash),
+        swapParams.publicKey,
+      );
 
-  // Store the swap if storage is configured — the derived key is what
-  // signs a collaborative/unilateral refund of the VHTLC.
-  await ctx.storeSwap(data.id, swapParams, {
-    ...data,
-    direction: "arkade_to_lightning",
-  });
+      // Store the swap if storage is configured — the derived key is what
+      // signs a collaborative/unilateral refund of the VHTLC.
+      await ctx.storeSwap(data.id, swapParams, {
+        ...data,
+        direction: "arkade_to_lightning",
+      });
 
-  return { response: data, swapParams };
+      return { response: data, swapParams };
+    },
+    { invoiceOwned: true },
+  );
 }

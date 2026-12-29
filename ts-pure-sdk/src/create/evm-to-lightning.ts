@@ -11,6 +11,7 @@ import { deriveEvmAddress } from "../evm/signing.js";
 import { bytesToHex } from "../signer/index.js";
 import { checkedLightningPaymentHash } from "../swap-verification.js";
 import { fundingTermsOf } from "./funding-terms.js";
+import { createFailed, retryOnHashCollision } from "./retry.js";
 import type {
   CreateSwapContext,
   EvmToLightningSwapOptions,
@@ -34,7 +35,9 @@ import type {
  * Like Arkade → Lightning, the swap's hash lock is the invoice's payment
  * hash — the derived swap key is the EVM depositor for gasless funding and
  * the refund signer, so a duplicate-hash 409 is not retried with a new
- * key: it means this exact invoice already has a swap.
+ * key: it means this exact invoice already has a swap. A 409 saying the key
+ * index is taken (`user_id_in_use`) is retried at the next index with the
+ * same invoice.
  *
  * @param options - The swap options.
  * @param ctx - The context containing API client and helper functions.
@@ -66,62 +69,72 @@ export async function createEvmToLightningSwap(
     throw new Error("userAddress is required unless the swap is gasless");
   }
 
-  const swapParams = await ctx.deriveSwapParams();
-  const userId = bytesToHex(swapParams.userId);
-  const userAddress = options.gasless
-    ? deriveEvmAddress(swapParams.secretKey)
-    : options.userAddress;
+  return retryOnHashCollision(
+    ctx,
+    async () => {
+      const swapParams = await ctx.deriveSwapParams();
+      const userId = bytesToHex(swapParams.userId);
+      const userAddress = options.gasless
+        ? deriveEvmAddress(swapParams.secretKey)
+        : options.userAddress;
 
-  const { data, error } = await ctx.apiClient.POST("/swap/evm/lightning", {
-    body: {
-      lightning_invoice: options.lightningInvoice,
-      lightning_address: options.lightningAddress,
-      lnurl: options.lnurl,
-      evm_chain_id: options.evmChainId,
-      token_address: options.tokenAddress,
-      amount_in:
-        options.sourceAmount === undefined
-          ? undefined
-          : options.sourceAmount.toString(),
-      target_amount_sats: options.targetAmountSats,
-      user_address: userAddress ?? "",
-      user_id: userId,
-      referral_code: options.referralCode ?? ctx.referralCode,
-      extra_fees: options.extraFees,
-      promo_code: options.promoCode,
-      gasless: options.gasless ?? false,
-      bridge_source_chain: options.inboundBridgeParams?.sourceChain,
-      bridge_source_token_address:
-        options.inboundBridgeParams?.sourceTokenAddress,
-    },
-  });
-  if (error) {
-    throw new Error(`Failed to create swap: ${JSON.stringify(error)}`);
-  }
-  if (!data) {
-    throw new Error("No swap data returned");
-  }
+      const {
+        data,
+        error,
+        response: http,
+      } = await ctx.apiClient.POST("/swap/evm/lightning", {
+        body: {
+          lightning_invoice: options.lightningInvoice,
+          lightning_address: options.lightningAddress,
+          lnurl: options.lnurl,
+          evm_chain_id: options.evmChainId,
+          token_address: options.tokenAddress,
+          amount_in:
+            options.sourceAmount === undefined
+              ? undefined
+              : options.sourceAmount.toString(),
+          target_amount_sats: options.targetAmountSats,
+          user_address: userAddress ?? "",
+          user_id: userId,
+          referral_code: options.referralCode ?? ctx.referralCode,
+          extra_fees: options.extraFees,
+          promo_code: options.promoCode,
+          gasless: options.gasless ?? false,
+          bridge_source_chain: options.inboundBridgeParams?.sourceChain,
+          bridge_source_token_address:
+            options.inboundBridgeParams?.sourceTokenAddress,
+        },
+      });
+      if (error) {
+        throw createFailed(error, http.status);
+      }
+      if (!data) {
+        throw new Error("No swap data returned");
+      }
 
-  // The lock's hash decides who can claim it: one the server knows the
-  // preimage of lets it claim without paying. It must be the invoice's.
-  const lightningPaymentHash = checkedLightningPaymentHash(options, data);
+      // The lock's hash decides who can claim it: one the server knows the
+      // preimage of lets it claim without paying. It must be the invoice's.
+      const lightningPaymentHash = checkedLightningPaymentHash(options, data);
 
-  // Store the swap if storage is configured — the derived key is the
-  // gasless depositor and what signs a collaborative refund of the HTLC.
-  await ctx.storeSwap(
-    data.id,
-    swapParams,
-    {
-      ...data,
-      direction: "evm_to_lightning",
+      // Store the swap if storage is configured — the derived key is the
+      // gasless depositor and what signs a collaborative refund of the HTLC.
+      await ctx.storeSwap(
+        data.id,
+        swapParams,
+        {
+          ...data,
+          direction: "evm_to_lightning",
+        },
+        undefined,
+        undefined,
+        {
+          lightningPaymentHash,
+          evmFundingTerms: fundingTermsOf(data, userAddress),
+        },
+      );
+
+      return { response: data, swapParams };
     },
-    undefined,
-    undefined,
-    {
-      lightningPaymentHash,
-      evmFundingTerms: fundingTermsOf(data, userAddress),
-    },
+    { invoiceOwned: true },
   );
-
-  return { response: data, swapParams };
 }

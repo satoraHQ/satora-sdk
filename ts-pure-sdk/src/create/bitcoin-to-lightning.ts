@@ -13,6 +13,7 @@ import {
   checkedLightningPaymentHash,
   normalizeHash,
 } from "../swap-verification.js";
+import { createFailed, retryOnHashCollision } from "./retry.js";
 import type {
   BitcoinToLightningSwapOptions,
   BitcoinToLightningSwapResult,
@@ -44,7 +45,8 @@ import type {
  * As for Arkade → Lightning, the swap's hash lock is the invoice's payment
  * hash; the derived swap key is only the HTLC's refund key, so a
  * duplicate-hash 409 is not retried with a new key: it means this exact
- * invoice already has a swap.
+ * invoice already has a swap. A 409 saying the key index is taken
+ * (`user_id_in_use`) is retried at the next index with the same invoice.
  *
  * @param options - The swap options.
  * @param ctx - The context containing API client and helper functions.
@@ -89,43 +91,57 @@ export async function createBitcoinToLightningSwap(
     invoicePaymentHash(options.lightningInvoice);
   }
 
-  const swapParams = await ctx.deriveSwapParams();
-  const refundPk = bytesToHex(swapParams.publicKey);
-  const userId = bytesToHex(swapParams.userId);
+  return retryOnHashCollision(
+    ctx,
+    async () => {
+      const swapParams = await ctx.deriveSwapParams();
+      const refundPk = bytesToHex(swapParams.publicKey);
+      const userId = bytesToHex(swapParams.userId);
 
-  const body = {
-    lightning_invoice: options.lightningInvoice,
-    lightning_address: options.lightningAddress,
-    lnurl: options.lnurl,
-    source_amount_sats: options.sourceAmountSats,
-    target_amount_sats: options.targetAmountSats,
-    refund_pk: refundPk,
-    user_id: userId,
-    btc_htlc_script_version: BTC_HTLC_SCRIPT_VERSION_STRICT,
-    referral_code: options.referralCode ?? ctx.referralCode,
-    extra_fees: options.extraFees,
-    promo_code: options.promoCode,
-  };
+      const body = {
+        lightning_invoice: options.lightningInvoice,
+        lightning_address: options.lightningAddress,
+        lnurl: options.lnurl,
+        source_amount_sats: options.sourceAmountSats,
+        target_amount_sats: options.targetAmountSats,
+        refund_pk: refundPk,
+        user_id: userId,
+        btc_htlc_script_version: BTC_HTLC_SCRIPT_VERSION_STRICT,
+        referral_code: options.referralCode ?? ctx.referralCode,
+        extra_fees: options.extraFees,
+        promo_code: options.promoCode,
+      };
 
-  const { data, error } = await ctx.apiClient.POST("/swap/bitcoin/lightning", {
-    body,
-  });
-  if (error) {
-    throw new Error(`Failed to create swap: ${JSON.stringify(error)}`);
-  }
-  if (!data) {
-    throw new Error("No swap data returned");
-  }
+      const {
+        data,
+        error,
+        response: http,
+      } = await ctx.apiClient.POST("/swap/bitcoin/lightning", {
+        body,
+      });
+      if (error) {
+        throw createFailed(error, http.status);
+      }
+      if (!data) {
+        throw new Error("No swap data returned");
+      }
 
-  const { hash } = checkedLightningPaymentHash(options, data);
-  assertFixedLockAmount(options, data);
-  assertBitcoinToLightningHtlc(data, normalizeHash(hash), swapParams.publicKey);
+      const { hash } = checkedLightningPaymentHash(options, data);
+      assertFixedLockAmount(options, data);
+      assertBitcoinToLightningHtlc(
+        data,
+        normalizeHash(hash),
+        swapParams.publicKey,
+      );
 
-  // The derived key is what signs a refund of the HTLC after its locktime.
-  await ctx.storeSwap(data.id, swapParams, {
-    ...data,
-    direction: "bitcoin_to_lightning",
-  });
+      // The derived key is what signs a refund of the HTLC after its locktime.
+      await ctx.storeSwap(data.id, swapParams, {
+        ...data,
+        direction: "bitcoin_to_lightning",
+      });
 
-  return { response: data, swapParams };
+      return { response: data, swapParams };
+    },
+    { invoiceOwned: true },
+  );
 }

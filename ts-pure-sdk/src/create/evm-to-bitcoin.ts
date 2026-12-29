@@ -12,7 +12,7 @@ import { BTC_HTLC_SCRIPT_VERSION_STRICT } from "../strict-vhtlc.js";
 import { assertAddressEchoed } from "../swap-verification.js";
 import { fundingTermsOf } from "./funding-terms.js";
 import { bitcoinNetworkOf, commitBitcoinPayment } from "./payout-slippage.js";
-import { retryOnHashCollision } from "./retry.js";
+import { createFailed, retryOnHashCollision } from "./retry.js";
 import type {
   CreateSwapContext,
   EvmToBitcoinSwapOptions,
@@ -85,7 +85,11 @@ export async function createEvmToBitcoinSwap(
       ? (options.gaslessDepositor ?? deriveEvmAddress(swapParams.secretKey))
       : options.userAddress;
 
-    const { data, error } = await ctx.apiClient.POST("/swap/evm/bitcoin", {
+    const {
+      data,
+      error,
+      response: http,
+    } = await ctx.apiClient.POST("/swap/evm/bitcoin", {
       body: {
         hash_lock: hashLock,
         btc_htlc_script_version: BTC_HTLC_SCRIPT_VERSION_STRICT,
@@ -115,7 +119,7 @@ export async function createEvmToBitcoinSwap(
     });
 
     if (error) {
-      throw new Error(`Failed to create swap: ${JSON.stringify(error)}`);
+      throw createFailed(error, http.status);
     }
     if (!data) {
       throw new Error("No swap data returned");

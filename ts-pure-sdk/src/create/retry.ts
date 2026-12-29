@@ -1,6 +1,6 @@
 /**
- * Retry helper for swap creation when the server rejects a duplicate hash lock,
- * and error types for non-retryable duplicate conditions.
+ * Retry helper for swap creation when the server rejects a taken key index or
+ * a duplicate hash lock, and error types for non-retryable duplicate conditions.
  */
 
 import { createSdkLogger } from "../logging.js";
@@ -29,6 +29,41 @@ function isHashCollisionError(message: string): boolean {
   return message.includes("a swap with this preimage hash exists already");
 }
 
+/** A failed create, with the server's `code` when it sent one. */
+type CreateError = Error & { status: number; code?: string };
+
+/**
+ * The error a create throws when the server refuses it. The message is the
+ * same as before codes existed, for callers that match on its text.
+ */
+export function createFailed(error: unknown, status: number): CreateError {
+  const failure: CreateError = Object.assign(
+    new Error(`Failed to create swap: ${JSON.stringify(error)}`),
+    { status },
+  );
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code === "string") {
+    failure.code = code;
+  }
+  return failure;
+}
+
+/**
+ * True if the server refused the create because the key index is taken: the
+ * swap's `user_id`, derived from that index, already has a swap. Any route
+ * can move on to the next index. A hash collision moves on only where the
+ * hash comes from the key; on a Lightning payout it is the invoice's.
+ */
+function shouldSkipIndex(e: unknown, invoiceOwned: boolean): boolean {
+  if (!(e instanceof Error)) {
+    return false;
+  }
+  if ((e as CreateError).code === "user_id_in_use") {
+    return true;
+  }
+  return !invoiceOwned && isHashCollisionError(e.message);
+}
+
 /**
  * Returns true if the error indicates a duplicate Lightning invoice.
  */
@@ -37,18 +72,22 @@ export function isDuplicateInvoiceError(message: string): boolean {
 }
 
 /**
- * Wraps a swap creation attempt with automatic retry on hash lock collisions.
+ * Wraps a swap creation attempt with automatic retry on a taken key index.
  *
- * When the server returns 409 (duplicate hash lock) or rejects the
- * preimage, this skips the key index forward and retries with fresh params.
+ * When the server reports the index's `user_id` in use, or (unless
+ * `invoiceOwned`) a duplicate preimage hash, this skips the key index forward
+ * and retries with fresh params.
  *
  * @param ctx - The swap creation context (must include skipKeyIndices).
  * @param attempt - A function that derives params and creates the swap.
  *                  Called once per attempt; must call ctx.deriveSwapParams() internally.
+ * @param options.invoiceOwned - The hash lock is the payment hash of the
+ *                  caller's invoice, so a hash collision is not retried.
  */
 export async function retryOnHashCollision<T>(
   ctx: CreateSwapContext,
   attempt: () => Promise<T>,
+  { invoiceOwned = false }: { invoiceOwned?: boolean } = {},
 ): Promise<T> {
   let lastError: Error | undefined;
   const logger = createSdkLogger(ctx).child({
@@ -67,8 +106,8 @@ export async function retryOnHashCollision<T>(
         error: e,
       });
 
-      if (e instanceof Error && isHashCollisionError(e.message)) {
-        lastError = e;
+      if (shouldSkipIndex(e, invoiceOwned)) {
+        lastError = e as Error;
         if (ctx.skipKeyIndices) {
           await ctx.skipKeyIndices(SKIP_COUNT);
         }

@@ -9,7 +9,7 @@ import {
   assertAddressEchoed,
   assertBitcoinToEvmHtlc,
 } from "../swap-verification.js";
-import { retryOnHashCollision } from "./retry.js";
+import { createFailed, retryOnHashCollision } from "./retry.js";
 import type {
   BitcoinToEvmSwapOptions,
   BitcoinToEvmSwapResult,
@@ -86,12 +86,16 @@ export async function createBitcoinToEvmSwap(
       bridge_target_token_address: options.bridgeParams?.targetTokenAddress,
       bridge_recipient_setup: options.bridgeParams?.recipientSetup,
     };
-    const { data, error } = await ctx.apiClient.POST("/swap/bitcoin/evm", {
+    const {
+      data,
+      error,
+      response: http,
+    } = await ctx.apiClient.POST("/swap/bitcoin/evm", {
       body,
     });
 
     if (error) {
-      throw new Error(`Failed to create swap: ${JSON.stringify(error)}`);
+      throw createFailed(error, http.status);
     }
     if (!data) {
       throw new Error("No swap data returned");

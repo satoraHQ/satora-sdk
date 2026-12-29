@@ -12,7 +12,7 @@ import {
   assertAddressEchoed,
   assertInvoicePays,
 } from "../swap-verification.js";
-import { retryOnHashCollision } from "./retry.js";
+import { createFailed, retryOnHashCollision } from "./retry.js";
 import type {
   CreateSwapContext,
   LightningToArkadeSwapOptions,
@@ -95,11 +95,14 @@ export async function createLightningToArkadeSwap(
       invoice_description: options.invoiceDescription,
     };
 
-    const { data, error } = await ctx.apiClient.POST("/swap/lightning/arkade", {
+    const {
+      data,
+      error,
+      response: http,
+    } = await ctx.apiClient.POST("/swap/lightning/arkade", {
       body,
     });
-    if (error)
-      throw new Error(`Failed to create swap: ${JSON.stringify(error)}`);
+    if (error) throw createFailed(error, http.status);
     if (!data) throw new Error("No swap data returned");
 
     assertInvoicePays(data.bolt11_invoice, hashLock);

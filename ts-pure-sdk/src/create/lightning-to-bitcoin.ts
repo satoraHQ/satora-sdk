@@ -11,7 +11,7 @@ import {
   assertAddressEchoed,
   assertInvoicePays,
 } from "../swap-verification.js";
-import { retryOnHashCollision } from "./retry.js";
+import { createFailed, retryOnHashCollision } from "./retry.js";
 import type {
   CreateSwapContext,
   LightningToBitcoinSwapOptions,
@@ -78,12 +78,13 @@ export async function createLightningToBitcoinSwap(
       invoice_description: options.invoiceDescription,
     };
 
-    const { data, error } = await ctx.apiClient.POST(
-      "/swap/lightning/bitcoin",
-      { body },
-    );
+    const {
+      data,
+      error,
+      response: http,
+    } = await ctx.apiClient.POST("/swap/lightning/bitcoin", { body });
     if (error) {
-      throw new Error(`Failed to create swap: ${JSON.stringify(error)}`);
+      throw createFailed(error, http.status);
     }
     if (!data) {
       throw new Error("No swap data returned");

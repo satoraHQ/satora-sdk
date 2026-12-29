@@ -16,7 +16,7 @@ import {
   assertAddressEchoed,
   assertBitcoinToArkadeHtlc,
 } from "../swap-verification.js";
-import { retryOnHashCollision } from "./retry.js";
+import { createFailed, retryOnHashCollision } from "./retry.js";
 import type {
   BitcoinToArkadeSwapOptions,
   BitcoinToArkadeSwapResult,
@@ -85,11 +85,14 @@ export async function createBitcoinToArkadeSwap(
       arkade_htlc_script_version: ARKADE_HTLC_SCRIPT_VERSION_STRICT,
     };
 
-    const { data, error } = await ctx.apiClient.POST("/swap/bitcoin/arkade", {
+    const {
+      data,
+      error,
+      response: http,
+    } = await ctx.apiClient.POST("/swap/bitcoin/arkade", {
       body,
     });
-    if (error)
-      throw new Error(`Failed to create swap: ${JSON.stringify(error)}`);
+    if (error) throw createFailed(error, http.status);
     if (!data) throw new Error("No swap data returned");
 
     const response = data;
