@@ -51,7 +51,7 @@ try {
     import assert from "node:assert/strict";
     import { createRequire } from "node:module";
     const require = createRequire(import.meta.url);
-    const entries = ["@satora/swap", "@satora/swap/node", "@satora/swap/delegate"];
+    const entries = ["@satora/swap", "@satora/swap/node", "@satora/swap/delegate", "@satora/swap/light"];
     if (process.argv.includes("--cctp")) entries.push("@satora/swap/cctp-bridge");
     for (const name of entries) {
       assert.ok(Object.keys(await import(name)).length);

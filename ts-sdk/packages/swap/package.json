@@ -37,6 +37,16 @@
         "default": "./dist/delegate.cjs"
       }
     },
+    "./light": {
+      "import": {
+        "types": "./dist/light.d.ts",
+        "default": "./dist/light.js"
+      },
+      "require": {
+        "types": "./dist/light.d.cts",
+        "default": "./dist/light.cjs"
+      }
+    },
     "./cctp-bridge": {
       "import": {
         "types": "./dist/cctp-bridge.d.ts",

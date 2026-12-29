@@ -41,6 +41,7 @@ const entries = {
   index: "index",
   node: "node",
   delegate: "delegate",
+  light: "light",
   "cctp-bridge": "cctp-bridge/index",
 };
 for (const path of await declarations(esm)) {

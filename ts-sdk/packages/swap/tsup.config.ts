@@ -24,6 +24,7 @@ export default defineConfig({
     index: "src/index.ts",
     node: "src/node.ts",
     delegate: "src/delegate.ts",
+    light: "src/light.ts",
     "cctp-bridge": "src/cctp-bridge.ts",
   },
   format: ["esm", "cjs"],

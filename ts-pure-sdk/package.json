@@ -22,6 +22,11 @@
       "import": "./dist/delegate.js",
       "require": "./dist/delegate.cjs"
     },
+    "./light": {
+      "types": "./dist/light.d.ts",
+      "import": "./dist/light.js",
+      "require": "./dist/light.cjs"
+    },
     "./cctp-bridge": {
       "types": "./dist/cctp-bridge/index.d.ts",
       "import": "./dist/cctp-bridge/index.js",
