@@ -1,0 +1,31 @@
+{
+  "version": 2,
+  "enabled": true,
+  "contracts": {
+    "client": {
+      "ledger": "arkade",
+      "options": {
+        "sender": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+        "receiver": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+        "server": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+        "preimage_hash": "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+        "refund_locktime": 200,
+        "unilateral_claim_delay": 10,
+        "unilateral_refund_delay": 20,
+        "unilateral_refund_without_receiver_delay": 30
+      },
+      "network": "regtest",
+      "expected_sats": 1000
+    },
+    "server": null
+  },
+  "options": {
+    "auto_claim": false,
+    "auto_cctp": false,
+    "collaborative_refund_available": false,
+    "bridge": {
+      "kind": "none"
+    }
+  },
+  "attempt": null
+}

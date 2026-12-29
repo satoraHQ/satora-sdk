@@ -209,6 +209,14 @@ pub struct SwapTracker(Arc<Inner>);
 fn invalid(message: &str) -> Error {
     Error::InvalidSwap(message.into())
 }
+/// Without `arkade` there is no `ContractRef::Arkade`, so a journal with an Arkade
+/// leg fails to parse as an unknown variant. Spot one in the raw journal instead.
+#[cfg(not(feature = "arkade"))]
+fn arkade_leg(journal: &serde_json::Value) -> bool {
+    ["client", "server"]
+        .into_iter()
+        .any(|side| journal["contracts"][side]["ledger"] == "arkade")
+}
 fn now_ms() -> Result<u64> {
     u64::try_from(
         SystemTime::now()
@@ -420,6 +428,16 @@ impl SwapTracker {
                 continue;
             };
             let id = stored.response.id().to_string();
+            #[cfg(not(feature = "arkade"))]
+            if arkade_leg(&value) {
+                if value["enabled"] == true {
+                    failures.push((
+                        id,
+                        invalid(crate::observation::ARKADE_LEG_REFUSAL).to_string(),
+                    ));
+                }
+                continue;
+            }
             let result = async {
                 let record: TrackingRecord =
                     serde_json::from_value(value).map_err(|e| Error::Decode(e.to_string()))?;
@@ -557,6 +575,10 @@ impl SwapTracker {
             .get_stored_swap(id)?
             .and_then(|r| r.metadata.tracking)
             .ok_or_else(|| invalid("tracking journal missing"))?;
+        #[cfg(not(feature = "arkade"))]
+        if arkade_leg(&value) {
+            return Err(invalid(crate::observation::ARKADE_LEG_REFUSAL));
+        }
         let mut record: TrackingRecord =
             serde_json::from_value(value).map_err(|e| Error::Decode(e.to_string()))?;
         record.enabled = true;
@@ -757,7 +779,7 @@ impl SwapTracker {
             .ok_or_else(|| invalid("swap record missing"))?;
         let server_status = hinted.unwrap_or_else(|| stored.response.status());
         let metadata = stored.metadata;
-        let arkade_funding = metadata.arkade_funding.as_ref();
+        let (arkade_funding_sent, arkade_funding_uncertain) = metadata.arkade_funding_state();
         let attempt = record.attempt.as_ref();
         let submitted = attempt.filter(|a| matches!(a.state, AttemptState::Submitted { .. }));
         let uncertain = attempt
@@ -773,7 +795,7 @@ impl SwapTracker {
                 server: server.as_ref(),
                 funding_submitted: metadata.evm_fund_txid.is_some()
                     || metadata.evm_fund_userop_hash.is_some()
-                    || arkade_funding.is_some_and(|funding| funding.txid.is_some())
+                    || arkade_funding_sent
                     || submitted
                         .is_some_and(|a| matches!(a.action, ActionKind::RecoverCctp { .. })),
                 claim_submitted: metadata.evm_claim_txid.is_some()
@@ -782,14 +804,11 @@ impl SwapTracker {
                 funding_uncertain: (metadata.evm_fund_started == Some(true)
                     && metadata.evm_fund_txid.is_none()
                     && metadata.evm_fund_userop_hash.is_none())
-                    || arkade_funding.is_some_and(|funding| {
-                        !funding.inputs.is_empty() && funding.txid.is_none()
-                    }),
+                    || arkade_funding_uncertain,
                 submission_uncertain: uncertain
                     || metadata.evm_refund_started == Some(true)
                     || metadata.btc_spend_txid.is_some()
-                    || metadata.arkade_pending.is_some()
-                    || metadata.arkade_delegate.is_some()
+                    || metadata.arkade_in_flight()
                     || (metadata.evm_claim_started == Some(true)
                         && metadata.evm_claim_txid.is_none()
                         && metadata.evm_claim_userop_hash.is_none()),

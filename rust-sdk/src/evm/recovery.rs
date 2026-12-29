@@ -6,6 +6,7 @@ use crate::Client;
 use crate::SwapMetadata;
 use crate::aa::abi::IERC20;
 use crate::aa::bundler::BundlerClient;
+use crate::client::Rail;
 use crate::types::EvmAsset;
 use crate::types::GetSwapResponse;
 use crate::types::QuoteAmount;
@@ -371,6 +372,14 @@ impl Client {
             }
             return Ok(replacement);
         }
+        let rail = match stored.response {
+            GetSwapResponse::EvmToArkade(_) => Rail::Arkade,
+            GetSwapResponse::EvmToBitcoin(_) => Rail::Bitcoin,
+            _ => return Err(invalid("continuation requires EVM to Bitcoin or Arkade")),
+        };
+        // The replacement's creation would refuse a missing rail anyway; refuse
+        // before reading the refund from the chain.
+        Rail::check(Some(rail))?;
         let funds = self
             .get_refunded_evm_swap_continuation(id, wallet, refund)
             .await?;
@@ -380,18 +389,17 @@ impl Client {
             chain_id: funds.chain_id,
             token: TokenId::Other(funds.token.to_string()),
         };
-        let request = match stored.response {
-            GetSwapResponse::EvmToArkade(_) => SwapCreation::EvmToArkade {
+        let request = match rail {
+            Rail::Arkade => SwapCreation::EvmToArkade {
                 source,
                 amount: QuoteAmount::Source(amount),
                 target_address: destination.into(),
             },
-            GetSwapResponse::EvmToBitcoin(_) => SwapCreation::EvmToBitcoin {
+            Rail::Bitcoin => SwapCreation::EvmToBitcoin {
                 source,
                 amount: QuoteAmount::Source(amount),
                 target_address: Some(destination.into()),
             },
-            _ => return Err(invalid("unsupported continuation direction")),
         };
         let swap = self
             .create_swap_request(

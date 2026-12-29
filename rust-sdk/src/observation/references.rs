@@ -4,6 +4,10 @@ use crate::types::GetSwapResponse;
 use serde::Deserialize;
 use serde::Serialize;
 
+#[cfg(not(feature = "arkade"))]
+pub(crate) const ARKADE_LEG_REFUSAL: &str =
+    "tracking a swap with an Arkade leg requires the arkade feature";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SwapContracts {
     /// None for Lightning payments made by the client.
@@ -97,6 +101,7 @@ impl Client {
                 confirmations: client.then_some(options.client_confirmations),
             })
         };
+        #[cfg(feature = "arkade")]
         let arkade = || -> Result<ContractRef> {
             let h = self.arkade_htlc(id)?;
             Ok(ContractRef::Arkade {
@@ -105,6 +110,8 @@ impl Client {
                 expected_sats: h.expected_amount.to_sat(),
             })
         };
+        #[cfg(not(feature = "arkade"))]
+        let arkade = || -> Result<ContractRef> { Err(invalid(ARKADE_LEG_REFUSAL)) };
         #[cfg(feature = "gasless")]
         let evm = |client: bool| -> Result<ContractRef> {
             use crate::evm::Address;

@@ -13,6 +13,7 @@ use crate::SwapMetadata;
 use crate::logging::sdk_log;
 use crate::types::EvmAsset;
 use crate::types::GetSwapResponse;
+use crate::types::KnownChain;
 use crate::types::QuoteAmount;
 use crate::types::SwapCreation;
 use crate::types::SwapOptions;
@@ -113,7 +114,7 @@ fn check_spark_claim_address(returned: &str, sent: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+#[cfg(all(feature = "arkade", not(target_family = "wasm")))]
 fn arkade_address(address: &str) -> Result<()> {
     let decoded = ark_rs::core::ArkAddress::decode(address)
         .map_err(|e| Error::InvalidSwap(format!("invalid Arkade address: {e}")))?;
@@ -128,11 +129,71 @@ fn arkade_address(address: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(all(feature = "native-rails", not(target_family = "wasm"))))]
+#[cfg(not(all(feature = "arkade", not(target_family = "wasm"))))]
 fn arkade_address(_: &str) -> Result<()> {
-    Err(Error::InvalidSwap(
-        "Arkade creation requires native-rails".into(),
-    ))
+    Err(Rail::Arkade.refusal())
+}
+
+/// A swap rail this build may lack: Arkade and on-chain Bitcoin are features, and
+/// neither exists on WASM. Wire types keep every route, so a route on a missing
+/// rail is refused at runtime rather than at compile time.
+#[derive(Clone, Copy)]
+pub(crate) enum Rail {
+    Arkade,
+    Bitcoin,
+}
+
+impl Rail {
+    fn available(self) -> bool {
+        match self {
+            Self::Arkade => cfg!(all(feature = "arkade", not(target_family = "wasm"))),
+            Self::Bitcoin => cfg!(all(feature = "bitcoin", not(target_family = "wasm"))),
+        }
+    }
+
+    fn refusal(self) -> Error {
+        let feature = match self {
+            Self::Arkade => "arkade",
+            Self::Bitcoin => "bitcoin",
+        };
+        Error::InvalidSwap(if cfg!(target_family = "wasm") {
+            "this swap route is not available on WASM".into()
+        } else {
+            format!("this swap route needs the `{feature}` feature")
+        })
+    }
+
+    /// The refusal for a route on this rail, if this build lacks it.
+    pub(crate) fn check(rail: Option<Self>) -> Result<()> {
+        match rail {
+            Some(rail) if !rail.available() => Err(rail.refusal()),
+            Some(_) | None => Ok(()),
+        }
+    }
+
+    /// The rail other than EVM and Lightning that a new swap needs, if any.
+    fn of_request(request: &SwapCreation) -> Option<Self> {
+        use SwapCreation::*;
+        match request {
+            BitcoinToArkade { .. }
+            | LightningToArkade { .. }
+            | ArkadeToLightning { .. }
+            | ArkadeToEvm { .. }
+            | EvmToArkade { .. } => Some(Self::Arkade),
+            BitcoinToEvm { .. } | EvmToBitcoin { .. } => Some(Self::Bitcoin),
+            LightningToEvm { .. } | SparkToEvm { .. } | EvmToLightning { .. } => None,
+        }
+    }
+
+    /// The rail a swap from `chain` to an EVM token needs.
+    pub(crate) fn of_source(chain: &KnownChain) -> Option<Self> {
+        use KnownChain::*;
+        match chain {
+            Arkade => Some(Self::Arkade),
+            Bitcoin => Some(Self::Bitcoin),
+            Lightning | Spark | Polygon | Ethereum | Arbitrum | Rootstock => None,
+        }
+    }
 }
 
 impl Client {
@@ -180,6 +241,7 @@ impl Client {
         options: SwapOptions,
     ) -> Result<Swap> {
         use SwapCreation::*;
+        Rail::check(Rail::of_request(&request))?;
         if self.storage.is_async()
             && (options.bridge.is_some()
                 || !matches!(&request, LightningToEvm { .. } | EvmToLightning { .. }))
@@ -194,15 +256,6 @@ impl Client {
         {
             return Err(Error::InvalidSwap(
                 "gasless deposit funding requires synchronous swap storage".into(),
-            ));
-        }
-        #[cfg(not(all(feature = "native-rails", not(target_family = "wasm"))))]
-        if !matches!(
-            &request,
-            LightningToEvm { .. } | SparkToEvm { .. } | EvmToLightning { .. }
-        ) {
-            return Err(Error::InvalidSwap(
-                "this build supports Lightning/EVM swaps".into(),
             ));
         }
         let mut body = json!({});
@@ -518,14 +571,14 @@ impl Client {
                         ));
                     }
                 }
-                #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+                #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
                 crate::arkade::verify_new_arkade_vhtlc(&response, &params)?;
                 self.persist_swap_with_metadata(index, response.clone(), metadata.clone())
                     .await?;
                 if let Some(sent) = &deposit_address {
                     check_deposit_address(&response, sent)?;
                 }
-                #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+                #[cfg(all(feature = "bitcoin", not(target_family = "wasm")))]
                 if matches!(
                     response,
                     GetSwapResponse::BtcToArkade(_) | GetSwapResponse::BitcoinToEvm(_)

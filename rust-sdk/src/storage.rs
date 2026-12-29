@@ -6,8 +6,8 @@
 //!
 //! [`SwapStorage`] is what callers implement against their persistence
 //! layer (an embedded DB, a server-side store, …). [`InMemorySwapStorage`]
-//! is shipped for tests and quick starts. On native targets, `SqliteSwapStorage` provides a
-//! durable local store, configured with `ClientBuilder::storage_path`.
+//! is shipped for tests and quick starts. With the `sqlite` feature, `SqliteSwapStorage` provides
+//! a durable local store, configured with `ClientBuilder::storage_path`.
 
 use crate::error::Error;
 use crate::error::Result;
@@ -17,20 +17,37 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(all(
+    feature = "sqlite",
+    not(all(target_arch = "wasm32", target_os = "unknown"))
+))]
 mod async_sqlite;
 mod asynchronous;
 mod record;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(all(
+    feature = "sqlite",
+    not(all(target_arch = "wasm32", target_os = "unknown"))
+))]
 mod sqlite;
+#[cfg(all(
+    feature = "sqlite",
+    not(all(target_arch = "wasm32", target_os = "unknown"))
+))]
+mod sqlite_wallet;
 mod wallet;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(all(
+    feature = "sqlite",
+    not(all(target_arch = "wasm32", target_os = "unknown"))
+))]
 pub use async_sqlite::AsyncSqliteSwapStorage;
 pub use asynchronous::AsyncSwapStorage;
 pub use asynchronous::AsyncSwapStorageHandle;
 pub(crate) use asynchronous::ClientStorage;
 pub use asynchronous::StorageFuture;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(all(
+    feature = "sqlite",
+    not(all(target_arch = "wasm32", target_os = "unknown"))
+))]
 pub(crate) use asynchronous::sealed;
 pub use record::BridgeOperation;
 pub use record::CreatedAmounts;
@@ -41,11 +58,17 @@ pub use record::RelayFundingJournal;
 pub use record::RelayFundingOutcome;
 pub use record::StoredSwap;
 pub use record::SwapMetadata;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(all(
+    feature = "sqlite",
+    not(all(target_arch = "wasm32", target_os = "unknown"))
+))]
 pub use sqlite::SqliteSwapStorage;
+#[cfg(all(
+    feature = "sqlite",
+    not(all(target_arch = "wasm32", target_os = "unknown"))
+))]
+pub use sqlite_wallet::SqliteWalletStorage;
 pub use wallet::InMemoryWalletStorage;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-pub use wallet::SqliteWalletStorage;
 pub use wallet::WalletStorage;
 
 // BIP-32 child indices must fit in 31 bits before hardening.

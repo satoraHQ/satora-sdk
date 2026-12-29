@@ -28,14 +28,11 @@ use wiremock::matchers::header;
 use wiremock::matchers::method;
 use wiremock::matchers::path;
 
-const MNEMONIC: &str =
-    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-
-fn fixture(direction: &str) -> Value {
-    let fixtures: Value =
-        serde_json::from_str(include_str!("fixtures/swap-responses.json")).unwrap();
-    fixtures[direction].clone()
-}
+#[path = "support/creation.rs"]
+mod creation;
+use creation::MNEMONIC;
+use creation::bitcoin_htlc_response;
+use creation::fixture;
 
 /// A creation answer for `direction` that names the deposit address an
 /// EVM-sourced creation at key index 0 sends, and rebuilds the Arkade VHTLC
@@ -104,38 +101,6 @@ fn hold_invoice_response(direction: &str, key_index: u32) -> Value {
     let mut response = fixture(direction);
     response["bolt11_invoice"] = json!(invoice_paying(&hash_lock));
     response["hash_lock"] = json!(hash_lock);
-    response
-}
-
-/// A Bitcoin→Arkade or Bitcoin→EVM creation response whose HTLC the client's keys
-/// at `key_index` rebuild, as creation requires.
-fn bitcoin_htlc_response(direction: &str, key_index: u32) -> Value {
-    use bitcoin::hashes::Hash;
-    use bitcoin::hashes::hash160;
-    use bitcoin::secp256k1::PublicKey;
-    let signer = Signer::from_mnemonic(MNEMONIC).unwrap();
-    let params = signer.derive_swap_params(key_index).unwrap();
-    let server =
-        PublicKey::from_slice(&signer.derive_swap_params(999).unwrap().public_key).unwrap();
-    let htlc = lendaswap_sdk::bitcoin::BitcoinHtlc {
-        network: bitcoin::Network::Regtest,
-        hash_lock: hash160::Hash::hash(&params.preimage).to_byte_array(),
-        claimer: server.x_only_public_key().0,
-        refunder: PublicKey::from_slice(&params.public_key)
-            .unwrap()
-            .x_only_public_key()
-            .0,
-        refund_locktime: 1,
-        script_version: 1,
-    };
-    let (hash_lock, server_pk) = match direction {
-        "btc_to_arkade" => ("hash_lock", "server_vhtlc_pk"),
-        _ => ("btc_hash_lock", "btc_server_pk"),
-    };
-    let mut response = fixture(direction);
-    response[hash_lock] = json!(hex::encode(htlc.hash_lock));
-    response[server_pk] = json!(server.to_string());
-    response["btc_htlc_address"] = json!(htlc.address().unwrap().to_string());
     response
 }
 
@@ -904,6 +869,7 @@ async fn recovery_refuses_a_bitcoin_to_lightning_swap_whose_invoice_does_not_pay
     assert_eq!(storage.next_key_index().unwrap(), 0);
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn persistent_client_reopens_the_same_wallet_namespace() {
     let server = MockServer::start().await;
@@ -1259,10 +1225,6 @@ async fn bitcoin_receive_helper_creates_a_bitcoin_to_arkade_swap() {
 #[tokio::test]
 async fn bitcoin_creation_refuses_an_htlc_address_our_keys_do_not_rebuild() {
     let arkade = Address::Arkade("tark1qqellv77udfmr20tun8dvju5vgudpf9vxe8jwhthrkn26fz96pawqfdy8nk05rsmrf8h94j26905e7n6sng8y059z8ykn2j5xcuw4xt846qj6x".into());
-    let (_, _, _, bitcoin_to_evm) = creation_cases(QuoteAmount::Target(100_000))
-        .into_iter()
-        .find(|case| case.1 == "bitcoin_to_evm")
-        .unwrap();
     for (route, direction, entry) in [
         (
             "bitcoin/arkade",
@@ -1270,7 +1232,6 @@ async fn bitcoin_creation_refuses_an_htlc_address_our_keys_do_not_rebuild() {
             "create_bitcoin_to_arkade_swap",
         ),
         ("bitcoin/arkade", "btc_to_arkade", "create_swap"),
-        ("bitcoin/evm", "bitcoin_to_evm", "create_swap_request"),
     ] {
         let mut response = bitcoin_htlc_response(direction, 0);
         response["btc_htlc_address"] =
@@ -1293,11 +1254,6 @@ async fn bitcoin_creation_refuses_an_htlc_address_our_keys_do_not_rebuild() {
                         Some(arkade.clone()),
                         None,
                     )
-                    .await
-            }
-            "create_swap_request" => {
-                client
-                    .create_swap_request(bitcoin_to_evm.clone(), Default::default())
                     .await
             }
             _ => {

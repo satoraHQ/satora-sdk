@@ -64,7 +64,7 @@ impl Client {
         self.process_records.clear()
     }
 
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "bitcoin", not(target_family = "wasm")))]
     pub(crate) fn unreadable_swaps(&self) -> Result<Vec<(String, String)>> {
         self.storage.synchronous()?.unreadable_swaps()
     }

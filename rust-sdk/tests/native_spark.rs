@@ -1,5 +1,6 @@
 //! Native Spark HTTP creation and persistence, with a mock swap server.
 use lendaswap_sdk::Client;
+#[cfg(feature = "sqlite")]
 use lendaswap_sdk::SwapFunding;
 use lendaswap_sdk::types::EvmAsset;
 use lendaswap_sdk::types::QuoteAmount;
@@ -57,6 +58,7 @@ fn request() -> SwapCreation {
     }
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn native_spark_creation_survives_restart_without_an_invoice() {
     let server = MockServer::start().await;
@@ -120,6 +122,7 @@ async fn native_spark_rejects_a_hash_not_owned_by_the_client() {
     assert!(client.list_all_swaps().unwrap().is_empty());
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn native_spark_rejects_unexpected_or_malformed_claim_addresses_before_persistence() {
     for override_address in [None, Some("0x1111111111111111111111111111111111111111")] {

@@ -622,8 +622,11 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "sqlite")]
     use crate::SqliteSwapStorage;
+    #[cfg(feature = "sqlite")]
     use crate::StoredSwap;
+    #[cfg(feature = "sqlite")]
     use crate::SwapStorage;
 
     fn outpoint(byte: u8, vout: u32) -> OutPoint {
@@ -1143,6 +1146,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "sqlite")]
     #[test]
     fn the_funding_journal_survives_storage_merges_and_reopening() {
         let fixtures: serde_json::Value =

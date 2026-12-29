@@ -1,19 +1,9 @@
 use crate::Error;
 use crate::Result;
 use crate::Signer;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-use rusqlite::Connection;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-use rusqlite::OptionalExtension;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-use rusqlite::TransactionBehavior;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-use std::time::Duration;
 
 /// Persistence for the wallet seed, like the TypeScript `WalletStorage`.
 ///
@@ -37,7 +27,7 @@ pub trait WalletStorage: Send + Sync {
     fn clear(&self) -> Result<()>;
 }
 
-fn normalized(mnemonic: &str) -> Result<String> {
+pub(super) fn normalized(mnemonic: &str) -> Result<String> {
     Signer::from_mnemonic(mnemonic)?
         .mnemonic()
         .map(str::to_owned)
@@ -97,153 +87,36 @@ impl WalletStorage for InMemoryWalletStorage {
     }
 }
 
-/// Seed store in a SQLite file, in plaintext.
-///
-/// Uses the TypeScript `SqliteWalletStorage` table, so a wallet file written
-/// by the TypeScript SDK opens directly. Its `key_index` column is left alone.
-/// Keep this file separate from the swap database.
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-pub struct SqliteWalletStorage {
-    connection: Mutex<Connection>,
-}
-
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-impl SqliteWalletStorage {
-    /// Open or create a wallet file in an existing directory. On Unix a new
-    /// file is created readable by its owner only. Names SQLite treats
-    /// specially (empty, `:memory:`, a `file:` URI) are refused; use
-    /// [`InMemoryWalletStorage`] for a store that is not saved.
-    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
-        // For these SQLite would write the seed to a file other than the one
-        // created owner-only below (the bundled build parses `file:` URIs
-        // whatever the open flags), or to memory or a temporary file.
-        let name = path.as_os_str().as_encoded_bytes();
-        if name.is_empty() || name == b":memory:" || name.starts_with(b"file:") {
-            return Err(Error::Storage(format!(
-                "wallet file {} is not a plain file path",
-                path.display()
-            )));
-        }
-        #[cfg(unix)]
-        create_owner_only(path)?;
-        let connection = Connection::open(path)?;
-        connection.busy_timeout(Duration::from_secs(5))?;
-        connection.execute_batch(
-            "CREATE TABLE IF NOT EXISTS wallet (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                mnemonic TEXT,
-                key_index INTEGER NOT NULL DEFAULT 0
-            );
-            INSERT OR IGNORE INTO wallet (id, key_index) VALUES (1, 0);",
-        )?;
-        Ok(Self {
-            connection: Mutex::new(connection),
-        })
-    }
-
-    fn connection(&self) -> Result<MutexGuard<'_, Connection>> {
-        self.connection
-            .lock()
-            .map_err(|_| Error::Storage("wallet storage lock poisoned".into()))
-    }
-
-    fn read(connection: &Connection) -> Result<Option<String>> {
-        let mnemonic: Option<Option<String>> = connection
-            .query_row("SELECT mnemonic FROM wallet WHERE id = 1", [], |row| {
-                row.get(0)
-            })
-            .optional()?;
-        // The TypeScript builder treats an empty value as no mnemonic.
-        Ok(mnemonic.flatten().filter(|m| !m.is_empty()))
-    }
-}
-
-#[cfg(unix)]
-fn create_owner_only(path: &Path) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-    {
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(Error::Storage(format!(
-            "cannot create wallet file {}: {error}",
-            path.display()
-        ))),
-    }
-}
-
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-impl std::fmt::Debug for SqliteWalletStorage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqliteWalletStorage")
-            .finish_non_exhaustive()
-    }
-}
-
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-impl WalletStorage for SqliteWalletStorage {
-    fn get_mnemonic(&self) -> Result<Option<String>> {
-        Self::read(&*self.connection()?)
-    }
-
-    fn set_mnemonic(&self, mnemonic: &str) -> Result<()> {
-        let mnemonic = normalized(mnemonic)?;
-        self.connection()?.execute(
-            "INSERT INTO wallet (id, mnemonic) VALUES (1, ?1)
-             ON CONFLICT(id) DO UPDATE SET mnemonic = excluded.mnemonic",
-            [mnemonic],
-        )?;
-        Ok(())
-    }
-
-    fn get_or_init_mnemonic(&self, candidate: &str) -> Result<String> {
-        let candidate = normalized(candidate)?;
-        let mut connection = self.connection()?;
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "INSERT INTO wallet (id, mnemonic) VALUES (1, ?1)
-             ON CONFLICT(id) DO UPDATE SET mnemonic = excluded.mnemonic
-             WHERE coalesce(wallet.mnemonic, '') = ''",
-            [candidate],
-        )?;
-        let stored = Self::read(&tx)?
-            .ok_or_else(|| Error::Storage("wallet row has no mnemonic after saving".into()))?;
-        tx.commit()?;
-        Ok(stored)
-    }
-
-    fn clear(&self) -> Result<()> {
-        self.connection()?
-            .execute("UPDATE wallet SET mnemonic = NULL WHERE id = 1", [])?;
-        Ok(())
-    }
-}
-
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Unit tests only build natively, where the feature alone decides.
+    #[cfg(feature = "sqlite")]
+    use crate::Signer;
+    #[cfg(feature = "sqlite")]
+    use crate::storage::SqliteWalletStorage;
+    #[cfg(feature = "sqlite")]
+    use rusqlite::Connection;
 
     const FIRST: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const SECOND: &str =
         "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
-    fn stores(dir: &tempfile::TempDir) -> [Box<dyn WalletStorage>; 2] {
-        [
+    /// Every store this build has, and the directory the file-backed ones live in.
+    fn stores() -> (tempfile::TempDir, Vec<Box<dyn WalletStorage>>) {
+        let dir = tempfile::tempdir().unwrap();
+        let stores: Vec<Box<dyn WalletStorage>> = vec![
             Box::new(InMemoryWalletStorage::new()),
+            #[cfg(feature = "sqlite")]
             Box::new(SqliteWalletStorage::open(dir.path().join("wallet.db")).unwrap()),
-        ]
+        ];
+        (dir, stores)
     }
 
     #[test]
     fn get_or_init_keeps_first() {
-        let dir = tempfile::tempdir().unwrap();
-        for store in stores(&dir) {
+        let (_dir, stores) = stores();
+        for store in stores {
             assert_eq!(store.get_mnemonic().unwrap(), None);
             assert_eq!(store.get_or_init_mnemonic(FIRST).unwrap(), FIRST);
             assert_eq!(store.get_or_init_mnemonic(SECOND).unwrap(), FIRST);
@@ -253,8 +126,8 @@ mod tests {
 
     #[test]
     fn writes_are_validated_and_normalized() {
-        let dir = tempfile::tempdir().unwrap();
-        for store in stores(&dir) {
+        let (_dir, stores) = stores();
+        for store in stores {
             assert!(matches!(
                 store.set_mnemonic("abandon abandon"),
                 Err(Error::InvalidSigner(_))
@@ -272,28 +145,31 @@ mod tests {
 
     #[test]
     fn clear_removes_only_mnemonic() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("wallet.db");
-        let store = SqliteWalletStorage::open(&path).unwrap();
-        store.set_mnemonic(FIRST).unwrap();
-        let raw = Connection::open(&path).unwrap();
-        raw.execute("UPDATE wallet SET key_index = 5 WHERE id = 1", [])
-            .unwrap();
-        store.clear().unwrap();
-        assert_eq!(store.get_mnemonic().unwrap(), None);
-        let key_index: u32 = raw
-            .query_row("SELECT key_index FROM wallet WHERE id = 1", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(key_index, 5);
-
+        #[cfg(feature = "sqlite")]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("wallet.db");
+            let store = SqliteWalletStorage::open(&path).unwrap();
+            store.set_mnemonic(FIRST).unwrap();
+            let raw = Connection::open(&path).unwrap();
+            raw.execute("UPDATE wallet SET key_index = 5 WHERE id = 1", [])
+                .unwrap();
+            store.clear().unwrap();
+            assert_eq!(store.get_mnemonic().unwrap(), None);
+            let key_index: u32 = raw
+                .query_row("SELECT key_index FROM wallet WHERE id = 1", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(key_index, 5);
+        }
         let memory = InMemoryWalletStorage::new();
         memory.set_mnemonic(FIRST).unwrap();
         memory.clear().unwrap();
         assert_eq!(memory.get_mnemonic().unwrap(), None);
     }
 
+    #[cfg(feature = "sqlite")]
     #[test]
     fn sqlite_reopen_returns_mnemonic() {
         let dir = tempfile::tempdir().unwrap();
@@ -306,6 +182,7 @@ mod tests {
         assert_eq!(store.get_mnemonic().unwrap().as_deref(), Some(FIRST));
     }
 
+    #[cfg(feature = "sqlite")]
     #[test]
     fn sqlite_concurrent_init_agrees() {
         const THREADS: usize = 4;
@@ -346,6 +223,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "sqlite")]
     #[test]
     fn sqlite_special_names_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -366,6 +244,7 @@ mod tests {
         assert!(!wallet.exists());
     }
 
+    #[cfg(feature = "sqlite")]
     #[test]
     fn sqlite_opens_typescript_wallet_schema() {
         let dir = tempfile::tempdir().unwrap();
@@ -391,6 +270,7 @@ mod tests {
         assert_eq!(store.get_or_init_mnemonic(SECOND).unwrap(), FIRST);
     }
 
+    #[cfg(feature = "sqlite")]
     #[cfg(unix)]
     #[test]
     fn sqlite_wallet_file_is_owner_only() {

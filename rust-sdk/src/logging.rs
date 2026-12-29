@@ -235,7 +235,7 @@ impl SdkLogger {
     #[cfg(any(
         test,
         feature = "gasless",
-        all(feature = "native-rails", not(target_family = "wasm"))
+        all(feature = "arkade", not(target_family = "wasm"))
     ))]
     pub(crate) fn swap_id(mut self, id: &str) -> Self {
         if self.level != LogLevel::Silent {
@@ -246,7 +246,7 @@ impl SdkLogger {
 
     /// Adds a context field to every record; an event's own field of the same
     /// name wins.
-    #[cfg(any(test, all(feature = "native-rails", not(target_family = "wasm"))))]
+    #[cfg(any(test, all(feature = "arkade", not(target_family = "wasm"))))]
     pub(crate) fn with(mut self, key: &str, value: impl Into<Value>) -> Self {
         if self.level != LogLevel::Silent {
             Arc::make_mut(&mut self.context)
@@ -327,7 +327,7 @@ impl RecordingLogger {
 
     #[cfg(any(
         feature = "gasless",
-        all(feature = "native-rails", not(target_family = "wasm"))
+        all(feature = "arkade", not(target_family = "wasm"))
     ))]
     pub(crate) fn find(&self, event: &str) -> Option<LogRecord> {
         self.records()

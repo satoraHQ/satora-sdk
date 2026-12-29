@@ -7,7 +7,7 @@ This crate is standalone and uses the repository’s pinned Rust toolchain.
 ## Usage
 
 ```rust,no_run
-# #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+# #[cfg(all(feature = "arkade", feature = "sqlite", not(target_family = "wasm")))]
 # mod native_example {
 use lendaswap_sdk::{Client, types::{Address, QuoteAmount}};
 
@@ -37,6 +37,57 @@ mnemonic, an xprv or wallet storage (see seed storage below). The default URL is
 source/target token smallest units; EVM amounts use `u128` inputs and decimal
 strings on the wire, while Bitcoin amounts must be positive and fit in `i64`.
 
+## Features
+
+| Feature                  | Adds                                                                                                                                         |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `native-tls` (default)   | native TLS for SDK HTTP and the status WebSocket                                                                                             |
+| `rustls-tls`             | rustls for the same traffic; native TLS wins if both are on                                                                                  |
+| `native-rails` (default) | `arkade`, `bitcoin` and `sqlite` together                                                                                                    |
+| `bitcoin`                | on-chain Bitcoin execution: the esplora backend, HTLC claim and refund, Bitcoin contract reads, auto-claim and the swap tracker. Native only |
+| `electrum`               | the Electrum backend; implies `bitcoin`. Native only                                                                                         |
+| `arkade`                 | Arkade swaps and the built-in Arkade wallet; implies `bitcoin`. Native only                                                                  |
+| `sqlite`                 | the bundled SQLite swap and seed stores, `ClientBuilder::storage_path` and `wallet_storage_path`. Native only                                |
+| `gasless`                | the EVM wallet, funding, claim and refund, account abstraction and bridges                                                                   |
+| `websocket`              | the status WebSocket                                                                                                                         |
+
+The `bitcoin` feature is on-chain execution, not the `bitcoin` crate, which is
+always a dependency: key derivation, hash locks and address checks need it in
+every build.
+
+Swap and route types are the same in every build, so a client without a rail
+still lists and decodes those swaps. Creating a swap on a rail the build lacks
+fails before any request with an error naming the missing feature, or saying
+the route is not available on WASM. Funding and refunding a stored EVM swap do
+not depend on the target rail's feature; claiming the Bitcoin or Arkade side
+needs that feature. Without `bitcoin` there is no tracker, auto-claim or
+Bitcoin claim; EVM claims need only `gasless`. With `bitcoin` but not `arkade`,
+tracking or claiming an Arkade leg fails with an error naming `arkade`.
+
+Lightning and EVM only, native:
+
+```toml
+satora-rust-sdk = { version = "0.0.1", default-features = false, features = ["rustls-tls", "gasless"] }
+```
+
+Without a TLS feature a native build has no HTTPS, and the default base URL is
+HTTPS, so name one. On `wasm32-unknown-unknown`, Fetch supplies HTTPS and the
+profile is `default-features = false, features = ["gasless"]`. The rails and
+SQLite compile out there, so a build with default features still compiles.
+
+`bitcoin` and `arkade` bring native TLS through esplora-client, and ark-rs
+keeps Arkade contracts in bundled SQLite, so `arkade` brings SQLite even
+without `sqlite`. Run `sh tests/check_feature_graph.sh` to check which crates
+each feature resolves.
+
+### Migrating
+
+- Default features are unchanged.
+- `electrum` no longer enables Arkade. Add `arkade` if you relied on it.
+- With `default-features = false`, the SQLite stores and `storage_path` now
+  need `sqlite`, and on-chain Bitcoin and Arkade need `bitcoin` and `arkade`
+  (or `native-rails`).
+
 ## Native TLS backends
 
 The default features, `native-tls` and `native-rails`, keep the existing native
@@ -49,10 +100,9 @@ satora-rust-sdk = { version = "0.0.1", default-features = false, features = ["ru
 
 `rustls-tls` uses rustls for SDK HTTP, EVM RPC, and WebSocket traffic. If both
 TLS features are enabled, the SDK selects native TLS. Cargo features are
-additive across the application. The `native-rails` feature restores Arkade,
-on-chain Bitcoin execution and the tracker, and currently brings native TLS
-through upstream dependencies. Leave it disabled for a graph without
-native-tls or OpenSSL. Native SQLite storage is available in either profile.
+additive across the application. The `bitcoin` and `arkade` features bring
+native TLS through esplora-client. Leave them disabled for a graph without
+native-tls or OpenSSL. `sqlite` works in either profile.
 
 If you previously disabled default features and still want the original
 native profile, enable both `native-tls` and `native-rails`. On
@@ -142,7 +192,7 @@ store has run. Use one client and its clones for execution against a store.
 Separate clients, browser tabs, and devices need coordination beyond local
 metadata merges.
 
-Native callers can use `AsyncSqliteSwapStorage::open` with the string form of
+With `sqlite`, native callers can use `AsyncSqliteSwapStorage::open` with the string form of
 `Signer::derive_user_id_xpub()` as the wallet ID, the ID `storage_path`
 derives. `ClientBuilder::build` refuses a store opened under any other ID:
 that wallet's partition looks empty, so its records would be missing and key
@@ -839,7 +889,7 @@ and EVM chain using `ReaderSet`. Use `contract_references` to reconstruct and
 validate references; manually supplied references are trusted application input.
 
 ```rust,no_run
-# #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+# #[cfg(all(feature = "bitcoin", not(target_family = "wasm")))]
 # mod native_example {
 use std::sync::Arc;
 use lendaswap_sdk::{Client, Result};

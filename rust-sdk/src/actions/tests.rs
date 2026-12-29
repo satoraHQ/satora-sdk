@@ -830,6 +830,7 @@ fn evm_refunds_ignore_legacy_cooperative_capability_and_wait_for_maturity() {
     }
 }
 
+#[cfg(feature = "arkade")]
 #[test]
 fn arkade_still_offers_verified_cooperative_refunds() {
     use bitcoin::hashes::Hash;

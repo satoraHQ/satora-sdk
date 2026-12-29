@@ -2,6 +2,7 @@ use lendaswap_sdk::Client;
 use lendaswap_sdk::EvmKeySource;
 use lendaswap_sdk::InMemorySwapStorage;
 use lendaswap_sdk::Signer;
+#[cfg(feature = "sqlite")]
 use lendaswap_sdk::SqliteSwapStorage;
 use lendaswap_sdk::StoredSwap;
 use lendaswap_sdk::SwapMetadata;
@@ -81,12 +82,14 @@ fn memory_record_lifecycle_preserves_metadata_and_counter() {
     lifecycle(&InMemorySwapStorage::new());
 }
 
+#[cfg(feature = "sqlite")]
 #[test]
 fn sqlite_record_lifecycle_preserves_metadata_and_counter() {
     let dir = tempfile::tempdir().unwrap();
     lifecycle(&SqliteSwapStorage::open(dir.path().join("swaps.db"), "wallet").unwrap());
 }
 
+#[cfg(feature = "sqlite")]
 #[test]
 fn old_database_upgrades_without_losing_indices_and_reopens_records() {
     let dir = tempfile::tempdir().unwrap();
@@ -122,6 +125,7 @@ fn old_database_upgrades_without_losing_indices_and_reopens_records() {
     assert_eq!(reopened.list_swaps().unwrap().len(), 1);
 }
 
+#[cfg(feature = "sqlite")]
 #[test]
 fn concurrent_connections_merge_disjoint_metadata() {
     let dir = tempfile::tempdir().unwrap();
@@ -223,6 +227,7 @@ async fn recovery_identifies_rust_typescript_and_external_owners() {
     }
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn interrupted_recovery_keeps_completed_pages_after_restart() {
     use wiremock::matchers::body_partial_json;
@@ -260,6 +265,7 @@ async fn interrupted_recovery_keeps_completed_pages_after_restart() {
     assert_eq!(client.get_stored_swap(&id).unwrap().unwrap().key_index, 3);
 }
 
+#[cfg(feature = "sqlite")]
 #[test]
 fn known_field_names_in_extra_do_not_corrupt_sqlite_records() {
     let dir = tempfile::tempdir().unwrap();
@@ -283,6 +289,7 @@ fn known_field_names_in_extra_do_not_corrupt_sqlite_records() {
 }
 
 /// The fixture swap as the server reports it once it lowered the payout.
+#[cfg(feature = "sqlite")]
 fn lowered(index: u32) -> StoredSwap {
     let fixtures: Value =
         serde_json::from_str(include_str!("fixtures/swap-responses.json")).unwrap();
@@ -296,6 +303,7 @@ fn lowered(index: u32) -> StoredSwap {
     .unwrap()
 }
 
+#[cfg(feature = "sqlite")]
 #[test]
 fn a_refresh_never_moves_the_amounts_a_swap_was_created_with() {
     let dir = tempfile::tempdir().unwrap();

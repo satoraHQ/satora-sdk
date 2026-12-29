@@ -245,8 +245,15 @@ async fn async_storage_refuses_what_it_cannot_journal_before_any_request() {
         gasless: Some(true),
         ..SwapOptions::default()
     };
+    // A build without the rail names the feature first, so the caller fixes the
+    // build before the storage.
+    let arkade_refusal = if cfg!(feature = "arkade") {
+        "direct Lightning/EVM"
+    } else {
+        "this swap route needs the `arkade` feature"
+    };
     for (request, options, refusal) in [
-        (arkade, SwapOptions::default(), "direct Lightning/EVM"),
+        (arkade, SwapOptions::default(), arkade_refusal),
         (sell_request(), bridged, "direct Lightning/EVM"),
         (sell_request(), gasless, "synchronous swap storage"),
     ] {

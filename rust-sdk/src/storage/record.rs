@@ -27,11 +27,11 @@ pub struct SwapMetadata {
     pub tracking: Option<serde_json::Value>,
     /// Non-secret bridge intents, persisted before submission.
     pub bridge_operations: Option<std::collections::BTreeMap<String, BridgeOperation>>,
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
     pub arkade_delegate: Option<crate::arkade::ArkadeDelegateState>,
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
     pub arkade_pending: Option<crate::arkade::ArkadePending>,
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
     pub arkade_funding: Option<crate::arkade::ArkadeFunding>,
     pub btc_spend_txid: Option<String>,
     pub btc_spend_fee: Option<u64>,
@@ -151,7 +151,7 @@ impl SwapMetadata {
     /// for another funding path.
     #[cfg(any(
         feature = "gasless",
-        all(feature = "native-rails", not(target_family = "wasm"))
+        all(feature = "bitcoin", not(target_family = "wasm"))
     ))]
     pub(crate) fn relay_signature_outstanding(&self) -> bool {
         self.evm_fund_relay.as_ref().is_some_and(|journal| {
@@ -160,6 +160,30 @@ impl SwapMetadata {
                 RelayFundingOutcome::Funded | RelayFundingOutcome::Expired
             )
         })
+    }
+
+    /// An Arkade spend or delegated settlement may have left the process. Always
+    /// false in a build without Arkade, which cannot write that journal.
+    #[cfg(all(feature = "bitcoin", not(target_family = "wasm")))]
+    pub(crate) fn arkade_in_flight(&self) -> bool {
+        #[cfg(feature = "arkade")]
+        if self.arkade_pending.is_some() || self.arkade_delegate.is_some() {
+            return true;
+        }
+        false
+    }
+
+    /// The Arkade funding journal as (broadcast, maybe broadcast).
+    #[cfg(all(feature = "bitcoin", not(target_family = "wasm")))]
+    pub(crate) fn arkade_funding_state(&self) -> (bool, bool) {
+        #[cfg(feature = "arkade")]
+        if let Some(funding) = &self.arkade_funding {
+            return (
+                funding.txid.is_some(),
+                !funding.inputs.is_empty() && funding.txid.is_none(),
+            );
+        }
+        (false, false)
     }
 
     pub(super) fn merge(&mut self, update: Self) {
@@ -171,7 +195,7 @@ impl SwapMetadata {
                 self.extra.remove(stringify!($field));
             )*};
         }
-        #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+        #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
         merge!(arkade_delegate, arkade_pending, arkade_funding);
         merge!(
             tracking,

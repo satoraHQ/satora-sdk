@@ -42,6 +42,7 @@ use std::time::Duration;
 
 mod esplora;
 pub use esplora::EsploraBackend;
+#[cfg(feature = "arkade")]
 pub(crate) use esplora::scripthash_history;
 #[cfg(feature = "electrum")]
 mod electrum;

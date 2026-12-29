@@ -181,7 +181,7 @@ pub trait EvmWallet: WalletPlatform {
 /// decimals: the daemon's configured `wbtc` and `EvmChain::wbtc_decimals`. EVM to
 /// Arkade responses name no lock token, and an amount locked in any other token
 /// says nothing about the BTC the swap is owed.
-#[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+#[cfg(all(feature = "arkade", not(target_family = "wasm")))]
 pub(crate) fn lock_asset(chain_id: u64) -> Option<(Address, u32)> {
     use alloy::primitives::address;
     match chain_id {

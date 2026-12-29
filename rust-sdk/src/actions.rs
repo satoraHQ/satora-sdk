@@ -198,6 +198,17 @@ fn expired(
 ) -> Option<bool> {
     Some(reference?.timelock().expired(observation?.point.as_ref()?))
 }
+#[cfg(feature = "arkade")]
+fn arkade(reference: Option<&crate::observation::ContractRef>) -> bool {
+    matches!(
+        reference,
+        Some(crate::observation::ContractRef::Arkade { .. })
+    )
+}
+#[cfg(not(feature = "arkade"))]
+fn arkade(_: Option<&crate::observation::ContractRef>) -> bool {
+    false
+}
 fn before_claim_margin(lock: Timelock, point: &ChainPoint, policy: &ActionPolicy) -> bool {
     match lock {
         Timelock::Height(height) => point
@@ -258,10 +269,8 @@ fn refunds(input: &ActionInput<'_>, waiting: WaitingOn) -> Vec<Action> {
         Some(true) => vec![action(ActionKind::RefundUnilateral, Automation::Confirm)],
         Some(false) => {
             let mut actions = if input.collaborative_refund_available
-                && matches!(
-                    input.contracts.client,
-                    Some(crate::observation::ContractRef::Arkade { .. })
-                ) {
+                && arkade(input.contracts.client.as_ref())
+            {
                 vec![action(ActionKind::RefundCollaborative, Automation::Confirm)]
             } else {
                 wait(waiting)

@@ -2,6 +2,7 @@
 //! input to this layer. Failed or stale reads cannot authorize an action.
 use crate::Error;
 use crate::Result;
+#[cfg(feature = "arkade")]
 use bitcoin::Network;
 use bitcoin::hashes::Hash;
 use bitcoin::hashes::hash160;
@@ -10,6 +11,8 @@ use std::future::Future;
 use std::pin::Pin;
 
 mod references;
+#[cfg(not(feature = "arkade"))]
+pub(crate) use references::ARKADE_LEG_REFUSAL;
 pub use references::ReaderSet;
 pub use references::ReferenceOptions;
 pub use references::SwapContracts;
@@ -20,7 +23,9 @@ pub use manager::ObservationEvent;
 pub use manager::ObservationMonitor;
 mod bitcoin_reader;
 pub use bitcoin_reader::BitcoinReader;
+#[cfg(feature = "arkade")]
 mod arkade_reader;
+#[cfg(feature = "arkade")]
 pub use arkade_reader::ArkadeReader;
 #[cfg(feature = "gasless")]
 mod evm_reader;
@@ -66,6 +71,7 @@ pub enum ContractRef {
         /// anywhere else.
         confirmations: Option<u32>,
     },
+    #[cfg(feature = "arkade")]
     Arkade {
         options: crate::arkade::StrictVhtlcOptions,
         network: Network,
@@ -83,6 +89,7 @@ impl ContractRef {
     pub fn key(&self) -> Result<String> {
         Ok(match self {
             Self::Bitcoin { htlc, .. } => format!("bitcoin:{}:{}", htlc.network, htlc.address()?),
+            #[cfg(feature = "arkade")]
             Self::Arkade {
                 options, network, ..
             } => format!(
@@ -100,6 +107,7 @@ impl ContractRef {
     pub fn timelock(&self) -> Timelock {
         match self {
             Self::Bitcoin { htlc, .. } => Timelock::bitcoin(htlc.refund_locktime),
+            #[cfg(feature = "arkade")]
             Self::Arkade { options, .. } => Timelock::bitcoin(options.refund_locktime),
             #[cfg(feature = "gasless")]
             Self::Evm { htlc, .. } => Timelock::Timestamp(htlc.timelock),
@@ -108,6 +116,7 @@ impl ContractRef {
     pub fn hash_lock(&self) -> HashLock {
         match self {
             Self::Bitcoin { htlc, .. } => HashLock::Hash160(htlc.hash_lock),
+            #[cfg(feature = "arkade")]
             Self::Arkade { options, .. } => {
                 HashLock::Hash160(options.preimage_hash.to_byte_array())
             }

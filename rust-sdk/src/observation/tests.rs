@@ -5,6 +5,7 @@ use crate::bitcoin::BitcoinHtlc;
 use crate::bitcoin::BitcoinObservation;
 use crate::bitcoin::BitcoinUtxo;
 use bitcoin::Amount;
+use bitcoin::Network;
 use bitcoin::OutPoint;
 use bitcoin::ScriptBuf;
 use bitcoin::Sequence;
@@ -228,6 +229,7 @@ fn bitcoin_surplus_after_a_spend_keeps_the_spent_verdict() {
         HtlcState::SpentClaim
     );
 }
+#[cfg(feature = "arkade")]
 #[test]
 fn arkade_classification_binds_the_spending_input_and_executed_leaf() {
     let options = crate::arkade::StrictVhtlcOptions {

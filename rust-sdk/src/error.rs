@@ -74,7 +74,10 @@ pub enum Error {
     InsufficientGas(String),
 }
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(all(
+    feature = "sqlite",
+    not(all(target_arch = "wasm32", target_os = "unknown"))
+))]
 impl From<rusqlite::Error> for Error {
     fn from(err: rusqlite::Error) -> Self {
         Self::Storage(err.to_string())

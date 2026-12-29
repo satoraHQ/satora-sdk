@@ -3,26 +3,38 @@ use bitcoin::bip32::Xpriv;
 use lendaswap_sdk::Client;
 use lendaswap_sdk::Error;
 use lendaswap_sdk::InMemoryWalletStorage;
+#[cfg(feature = "sqlite")]
 use lendaswap_sdk::Signer;
+#[cfg(feature = "sqlite")]
 use lendaswap_sdk::SqliteWalletStorage;
 use lendaswap_sdk::WalletStorage;
+#[cfg(feature = "sqlite")]
 use lendaswap_sdk::types::GetSwapResponse;
+#[cfg(feature = "sqlite")]
 use serde_json::Value;
+#[cfg(feature = "sqlite")]
 use serde_json::json;
+#[cfg(feature = "sqlite")]
 use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::Mutex;
+#[cfg(feature = "sqlite")]
 use wiremock::Mock;
+#[cfg(feature = "sqlite")]
 use wiremock::MockServer;
+#[cfg(feature = "sqlite")]
 use wiremock::ResponseTemplate;
+#[cfg(feature = "sqlite")]
 use wiremock::matchers::method;
+#[cfg(feature = "sqlite")]
 use wiremock::matchers::path;
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const OTHER: &str = "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
+#[cfg(feature = "sqlite")]
 fn stored(wallet: &Path) -> Option<String> {
     SqliteWalletStorage::open(wallet)
         .unwrap()
@@ -30,6 +42,7 @@ fn stored(wallet: &Path) -> Option<String> {
         .unwrap()
 }
 
+#[cfg(feature = "sqlite")]
 fn write_raw_mnemonic(wallet: &Path, mnemonic: &str) {
     SqliteWalletStorage::open(wallet).unwrap();
     rusqlite::Connection::open(wallet)
@@ -38,6 +51,7 @@ fn write_raw_mnemonic(wallet: &Path, mnemonic: &str) {
         .unwrap();
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn generated_seed_persists_and_reopens_swaps() {
     let server = MockServer::start().await;
@@ -97,6 +111,7 @@ fn supplied_mnemonic_persists_when_empty() {
         .unwrap();
 }
 
+#[cfg(feature = "sqlite")]
 #[test]
 fn supplied_mnemonic_matches_differently_spelled_stored_copy() {
     let dir = tempfile::tempdir().unwrap();
@@ -112,6 +127,7 @@ fn supplied_mnemonic_matches_differently_spelled_stored_copy() {
     assert_eq!(stored(&wallet), Some(spelled));
 }
 
+#[cfg(feature = "sqlite")]
 #[test]
 fn mismatched_mnemonic_rejected_and_unchanged() {
     let dir = tempfile::tempdir().unwrap();
@@ -132,6 +148,7 @@ fn mismatched_mnemonic_rejected_and_unchanged() {
     assert_eq!(stored(&wallet).as_deref(), Some(MNEMONIC));
 }
 
+#[cfg(feature = "sqlite")]
 #[test]
 fn invalid_stored_mnemonic_not_overwritten() {
     let dir = tempfile::tempdir().unwrap();
@@ -222,25 +239,32 @@ fn failed_seed_save_fails_build() {
     }
 }
 
+fn xprv() -> String {
+    let seed = bip39::Mnemonic::from_str(MNEMONIC).unwrap().to_seed("");
+    Xpriv::new_master(Network::Bitcoin, &seed)
+        .unwrap()
+        .to_string()
+}
+
+#[cfg(feature = "sqlite")]
 #[test]
-fn xprv_with_wallet_storage_rejected() {
+fn xprv_with_wallet_storage_path_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let wallet = dir.path().join("wallet.db");
-    let seed = bip39::Mnemonic::from_str(MNEMONIC).unwrap().to_seed("");
-    let xprv = Xpriv::new_master(Network::Bitcoin, &seed)
-        .unwrap()
-        .to_string();
     let err = Client::builder()
-        .xprv(&xprv)
+        .xprv(xprv())
         .wallet_storage_path(&wallet)
         .build()
         .unwrap_err();
     assert!(matches!(err, Error::InvalidSigner(_)), "{err}");
     assert!(!wallet.exists());
+}
 
+#[test]
+fn xprv_with_wallet_storage_rejected() {
     let storage = InMemoryWalletStorage::shared();
     let err = Client::builder()
-        .xprv(xprv)
+        .xprv(xprv())
         .wallet_storage(storage.clone())
         .build()
         .unwrap_err();
@@ -248,6 +272,7 @@ fn xprv_with_wallet_storage_rejected() {
     assert_eq!(storage.get_mnemonic().unwrap(), None);
 }
 
+#[cfg(feature = "sqlite")]
 #[test]
 fn same_file_rejected() {
     let dir = tempfile::tempdir().unwrap();
@@ -286,6 +311,7 @@ fn same_file_rejected() {
     }
 }
 
+#[cfg(feature = "sqlite")]
 #[test]
 fn wallet_storage_and_path_are_exclusive() {
     let dir = tempfile::tempdir().unwrap();
@@ -306,6 +332,7 @@ fn no_seed_no_storage_still_errors() {
     );
 }
 
+#[cfg(feature = "sqlite")]
 #[test]
 fn swap_database_never_holds_the_seed() {
     let dir = tempfile::tempdir().unwrap();

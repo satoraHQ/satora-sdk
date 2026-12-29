@@ -8,8 +8,11 @@ use crate::Result;
 use crate::StoredSwap;
 use crate::SwapMetadata;
 use crate::actions::ActionKind;
+#[cfg(feature = "arkade")]
 use crate::arkade::ArkadeBackend;
+#[cfg(feature = "arkade")]
 use crate::arkade::ArkadeSettlement;
+#[cfg(feature = "arkade")]
 use crate::arkade::ArkadeSpend;
 use crate::bitcoin::BitcoinBackend;
 use crate::bitcoin::BitcoinSpendOptions;
@@ -134,6 +137,7 @@ pub struct AutoClaimer {
     /// Test seams for the RPC wallet and the arkd connection.
     #[cfg(feature = "gasless")]
     pub(crate) evm_wallet: Option<Arc<dyn crate::evm::EvmWallet>>,
+    #[cfg(feature = "arkade")]
     pub(crate) arkade: Option<Arc<dyn ArkadeBackend>>,
 }
 
@@ -147,8 +151,7 @@ fn reserved(metadata: &SwapMetadata) -> bool {
         || metadata.evm_claim_txid.is_some()
         || metadata.evm_claim_userop_hash.is_some()
         || metadata.btc_spend_txid.is_some()
-        || metadata.arkade_pending.is_some()
-        || metadata.arkade_delegate.is_some()
+        || metadata.arkade_in_flight()
 }
 
 impl AutoClaimer {
@@ -175,6 +178,7 @@ impl AutoClaimer {
             config,
             #[cfg(feature = "gasless")]
             evm_wallet: None,
+            #[cfg(feature = "arkade")]
             arkade: None,
         })
     }
@@ -243,6 +247,14 @@ impl AutoClaimer {
         }
     }
 
+    #[cfg(not(feature = "arkade"))]
+    fn claim_arkade(&self, _: &str, _: String) -> std::future::Ready<Result<String>> {
+        std::future::ready(Err(invalid(
+            "claiming to Arkade requires the arkade feature",
+        )))
+    }
+
+    #[cfg(feature = "arkade")]
     async fn claim_arkade(&self, id: &str, destination: String) -> Result<String> {
         let backend: &dyn ArkadeBackend = match &self.arkade {
             Some(backend) => backend.as_ref(),

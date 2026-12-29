@@ -23,7 +23,10 @@ use crate::signer::Signer;
 use crate::storage::AsyncSwapStorageHandle;
 use crate::storage::ClientStorage;
 use crate::storage::InMemorySwapStorage;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(all(
+    feature = "sqlite",
+    not(all(target_arch = "wasm32", target_os = "unknown"))
+))]
 use crate::storage::SqliteWalletStorage;
 use crate::storage::SwapStorage;
 use crate::storage::WalletStorage;
@@ -40,9 +43,15 @@ use crate::types::Version;
 use crate::types::VersionRequest;
 use reqwest::StatusCode;
 use serde::Serialize;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(all(
+    feature = "sqlite",
+    not(all(target_arch = "wasm32", target_os = "unknown"))
+))]
 use std::path::Path;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(all(
+    feature = "sqlite",
+    not(all(target_arch = "wasm32", target_os = "unknown"))
+))]
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,14 +63,15 @@ pub(crate) mod lightning;
 mod quotes;
 mod storage;
 
+pub(crate) use creation::Rail;
 #[cfg(any(
     feature = "gasless",
-    all(feature = "native-rails", not(target_family = "wasm"))
+    all(feature = "arkade", not(target_family = "wasm"))
 ))]
 pub(crate) use lightning::INVOICE_HASH_MISMATCH;
 #[cfg(any(
     feature = "gasless",
-    all(feature = "native-rails", not(target_family = "wasm"))
+    all(feature = "arkade", not(target_family = "wasm"))
 ))]
 pub(crate) use lightning::invoice_payment_hash;
 pub use quotes::DEFAULT_COMPOSE_SLIPPAGE_BPS;
@@ -84,14 +94,14 @@ const API_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Bound on an offchain payment from the internal Arkade wallet, a few arkd round trips.
-#[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+#[cfg(all(feature = "arkade", not(target_family = "wasm")))]
 pub(crate) const WALLET_PAYMENT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Bound on a batch join by the internal Arkade wallet. Ark batches run about every 60
 /// seconds on mainnet (arkd announces `sessionDuration` 60), so this covers a few.
-#[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+#[cfg(all(feature = "arkade", not(target_family = "wasm")))]
 const WALLET_BATCH_TIMEOUT: Duration = Duration::from_secs(300);
 /// Bound on an offboard, whose batch join ark-client retries up to three times.
-#[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+#[cfg(all(feature = "arkade", not(target_family = "wasm")))]
 pub(crate) const WALLET_OFFBOARD_TIMEOUT: Duration = Duration::from_secs(600);
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn default_http() -> reqwest::Client {
@@ -142,13 +152,13 @@ fn is_preimage_collision(err: &Error) -> bool {
 
 #[derive(Clone)]
 pub struct Client {
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
     pub(crate) arkade_execution: Arc<tokio::sync::Mutex<()>>,
     /// Spends of the internal Arkade wallet's own VTXOs. VHTLC claims and refunds never
     /// select those, so they take `arkade_execution` and do not wait for a batch here.
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
     pub(crate) wallet_execution: Arc<tokio::sync::Mutex<()>>,
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "bitcoin", not(target_family = "wasm")))]
     pub(crate) bitcoin_execution: Arc<tokio::sync::Mutex<()>>,
     quote_cache: Arc<tokio::sync::Mutex<quotes::QuoteCache>>,
     #[cfg(feature = "gasless")]
@@ -170,7 +180,7 @@ pub struct Client {
     /// to arkd (`claim`, `arkade_balance`, `arkade_settle`,
     /// `arkade_offchain_address`, and `create_swap` with `receive_to =
     /// None`).
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
     pub(crate) arkade_config: Option<crate::arkade::ArkadeConfig>,
     /// Cached, lazily-initialised Arkade wallet. Held on the Client so
     /// stateful bits — saved boarding-output descriptors (`new_boarding_output`
@@ -180,31 +190,19 @@ pub struct Client {
     /// `settle` would each construct a fresh wallet with an empty
     /// DB, so settle would never see the boarding output the user
     /// just funded.
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
     pub(crate) arkade_wallet: Arc<tokio::sync::OnceCell<crate::arkade::ArkadeWallet>>,
     pub(crate) log: SdkLogger,
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "bitcoin", not(target_family = "wasm")))]
     pub(crate) bitcoin_depth: crate::observation::BitcoinDepth,
-    #[cfg(all(
-        feature = "gasless",
-        feature = "native-rails",
-        not(target_family = "wasm")
-    ))]
+    #[cfg(all(feature = "gasless", feature = "arkade", not(target_family = "wasm")))]
     pub(crate) evm_readers: EvmReaders,
     /// Basis points of the created target.
-    #[cfg(all(
-        feature = "gasless",
-        feature = "native-rails",
-        not(target_family = "wasm")
-    ))]
+    #[cfg(all(feature = "gasless", feature = "arkade", not(target_family = "wasm")))]
     pub(crate) shortfall_limit: Arc<std::sync::atomic::AtomicU32>,
 }
 
-#[cfg(all(
-    feature = "gasless",
-    feature = "native-rails",
-    not(target_family = "wasm")
-))]
+#[cfg(all(feature = "gasless", feature = "arkade", not(target_family = "wasm")))]
 pub(crate) type EvmReaders =
     Arc<std::sync::RwLock<std::collections::HashMap<u64, Arc<dyn crate::evm::EvmWallet>>>>;
 
@@ -234,33 +232,25 @@ impl Client {
             swap_ingestion: Arc::default(),
             process_records: Arc::default(),
             referral_code: None,
-            #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+            #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
             arkade_config: None,
-            #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+            #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
             arkade_wallet: Arc::new(tokio::sync::OnceCell::new()),
-            #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+            #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
             arkade_execution: Arc::default(),
-            #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+            #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
             wallet_execution: Arc::default(),
-            #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+            #[cfg(all(feature = "bitcoin", not(target_family = "wasm")))]
             bitcoin_execution: Arc::default(),
             quote_cache: Arc::default(),
             #[cfg(feature = "gasless")]
             evm_execution: Arc::default(),
             log: SdkLogger::tracing(),
-            #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+            #[cfg(all(feature = "bitcoin", not(target_family = "wasm")))]
             bitcoin_depth: crate::observation::BitcoinDepth::new(None),
-            #[cfg(all(
-                feature = "gasless",
-                feature = "native-rails",
-                not(target_family = "wasm")
-            ))]
+            #[cfg(all(feature = "gasless", feature = "arkade", not(target_family = "wasm")))]
             evm_readers: Arc::default(),
-            #[cfg(all(
-                feature = "gasless",
-                feature = "native-rails",
-                not(target_family = "wasm")
-            ))]
+            #[cfg(all(feature = "gasless", feature = "arkade", not(target_family = "wasm")))]
             shortfall_limit: Arc::default(),
         })
     }
@@ -293,7 +283,7 @@ impl Client {
 
     /// Confirmations a server-funded Bitcoin HTLC needs before it is claimable,
     /// like the TypeScript `getBitcoinMinConfirmations`. `None` reads as 0.
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "bitcoin", not(target_family = "wasm")))]
     pub fn bitcoin_min_confirmations(&self) -> Option<u32> {
         self.bitcoin_depth.get()
     }
@@ -302,7 +292,7 @@ impl Client {
     /// to replace it once the claim reveals the preimage. Every clone of this
     /// client shares the setting, so it takes effect on the next chain read of
     /// every swap its trackers watch, including swaps already tracked.
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "bitcoin", not(target_family = "wasm")))]
     pub fn set_bitcoin_min_confirmations(&self, confirmations: Option<u32>) {
         self.bitcoin_depth.set(confirmations);
     }
@@ -316,11 +306,7 @@ impl Client {
     /// such a claim is refused. Only reads are made, so an
     /// [`crate::evm::RpcWallet`] over a node of that chain serves with any key.
     /// Every clone of this client shares the readers.
-    #[cfg(all(
-        feature = "gasless",
-        feature = "native-rails",
-        not(target_family = "wasm")
-    ))]
+    #[cfg(all(feature = "gasless", feature = "arkade", not(target_family = "wasm")))]
     pub fn set_evm_reader(&self, reader: Arc<dyn crate::evm::EvmWallet>) {
         self.evm_readers
             .write()
@@ -336,42 +322,26 @@ impl Client {
     /// checks, so this limit is all that bounds how far a dishonest server can
     /// lower a payout. A merchant's payment tolerance for such payments is a
     /// natural value. Every clone of this client shares the limit.
-    #[cfg(all(
-        feature = "gasless",
-        feature = "native-rails",
-        not(target_family = "wasm")
-    ))]
+    #[cfg(all(feature = "gasless", feature = "arkade", not(target_family = "wasm")))]
     pub fn set_conversion_shortfall_limit(&self, basis_points: u32) {
         self.shortfall_limit
             .store(basis_points, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The limit last set with [`Self::set_conversion_shortfall_limit`], 0 if none.
-    #[cfg(all(
-        feature = "gasless",
-        feature = "native-rails",
-        not(target_family = "wasm")
-    ))]
+    #[cfg(all(feature = "gasless", feature = "arkade", not(target_family = "wasm")))]
     pub fn conversion_shortfall_limit(&self) -> u32 {
         self.shortfall_limit
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Whether [`Self::set_evm_reader`] gave this client a reader for `chain_id`.
-    #[cfg(all(
-        feature = "gasless",
-        feature = "native-rails",
-        not(target_family = "wasm")
-    ))]
+    #[cfg(all(feature = "gasless", feature = "arkade", not(target_family = "wasm")))]
     pub fn has_evm_reader(&self, chain_id: u64) -> bool {
         self.evm_reader(chain_id).is_some()
     }
 
-    #[cfg(all(
-        feature = "gasless",
-        feature = "native-rails",
-        not(target_family = "wasm")
-    ))]
+    #[cfg(all(feature = "gasless", feature = "arkade", not(target_family = "wasm")))]
     pub(crate) fn evm_reader(&self, chain_id: u64) -> Option<Arc<dyn crate::evm::EvmWallet>> {
         self.evm_readers
             .read()
@@ -467,7 +437,7 @@ impl Client {
         // Resolve `None` receive_to to the SDK's internal Arkade wallet.
         let receive_to = match receive_to {
             Some(addr) => addr,
-            #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+            #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
             None => {
                 if !matches!(target, TokenId::Btc) {
                     return Err(Error::InvalidSwap(
@@ -477,10 +447,10 @@ impl Client {
                 let wallet = self.arkade_wallet().await?;
                 Address::Arkade(wallet.offchain_address().await?)
             }
-            #[cfg(not(all(feature = "native-rails", not(target_family = "wasm"))))]
+            #[cfg(not(all(feature = "arkade", not(target_family = "wasm"))))]
             None => {
                 return Err(Error::InvalidSwap(
-                    "this build requires an explicit swap destination".into(),
+                    "receive_to=None needs the internal Arkade wallet, which this build does not have; pass a destination".into(),
                 ));
             }
         };
@@ -535,6 +505,9 @@ impl Client {
                 }
             }
             (rail, target, Address::Evm(target_address)) if evm_source.is_none() => {
+                // Here rather than in create_swap_request: the CCTP guard below
+                // sends a quote first.
+                Rail::check(Rail::of_source(&rail))?;
                 let target_chain = target.chain().ok_or_else(|| {
                     Error::InvalidSwap(
                         "generic EVM targets require create_swap_request with an explicit chain ID"
@@ -736,7 +709,7 @@ impl Client {
     ///
     /// **Referral code**: attached to every swap from this client; set
     /// once on the builder via [`ClientBuilder::referral_code`].
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
     pub async fn create_evm_to_arkade_swap(
         &self,
         source: TokenId,
@@ -794,7 +767,7 @@ impl Client {
     /// locktime, and a `btc_htlc_address` other than the rebuilt one; [`Error::Decode`]
     /// refuses a server key, hash lock or refund locktime that does not parse. Such a
     /// swap stays in storage for recovery; never fund its address.
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
     pub async fn create_bitcoin_to_arkade_swap(
         &self,
         sats_receive: u64,
@@ -839,7 +812,7 @@ impl Client {
     /// An invoice that does not pay the hash of this client's preimage is
     /// refused with [`Error::InvalidSwap`] before anything is stored, as
     /// [`Self::create_swap_request`] describes.
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
     pub async fn create_lightning_to_arkade_swap(
         &self,
         sats_receive: u64,
@@ -856,7 +829,7 @@ impl Client {
 
     /// Create a Lightning → Arkade swap with an exact source or target amount.
     /// `invoice_description` is at most 639 UTF-8 bytes; `None` uses the server default.
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
     pub async fn create_lightning_to_arkade_swap_with_options(
         &self,
         amount: QuoteAmount,
@@ -907,7 +880,7 @@ impl Client {
     /// that does not match the VHTLC rebuilt from that hash lock and this client's
     /// refund key is refused with [`Error::InvalidSwap`] before anything is stored,
     /// as [`Self::create_swap_request`] describes.
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
     pub async fn create_arkade_to_lightning_swap(
         &self,
         destination: crate::types::LightningDestination,
@@ -917,7 +890,7 @@ impl Client {
     }
 
     /// Create an Arkade → Lightning swap with a per-swap referral surcharge.
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
     pub async fn create_arkade_to_lightning_swap_with_options(
         &self,
         destination: crate::types::LightningDestination,
@@ -1051,7 +1024,7 @@ impl Client {
 ///
 /// Set the config via `ClientBuilder::arkade_config` at build time;
 /// these methods return [`Error::InvalidSwap`] when no config is set.
-#[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+#[cfg(all(feature = "arkade", not(target_family = "wasm")))]
 impl Client {
     /// Fetch the stored [`crate::arkade::ArkadeConfig`] or error with a
     /// uniform message. Internal helper so every arkade-touching method
@@ -1291,19 +1264,25 @@ pub struct ClientBuilder {
     mnemonic: Option<String>,
     xprv: Option<String>,
     wallet_storage: Option<Arc<dyn WalletStorage>>,
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg(all(
+        feature = "sqlite",
+        not(all(target_arch = "wasm32", target_os = "unknown"))
+    ))]
     wallet_storage_path: Option<PathBuf>,
     storage: Option<Arc<dyn SwapStorage>>,
     async_storage: Option<AsyncSwapStorageHandle>,
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg(all(
+        feature = "sqlite",
+        not(all(target_arch = "wasm32", target_os = "unknown"))
+    ))]
     storage_path: Option<PathBuf>,
     http: Option<reqwest::Client>,
     referral_code: Option<String>,
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
     arkade_config: Option<crate::arkade::ArkadeConfig>,
     logger: Option<Arc<dyn Logger>>,
     log_level: Option<LogLevel>,
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "bitcoin", not(target_family = "wasm")))]
     bitcoin_min_confirmations: Option<u32>,
 }
 
@@ -1342,7 +1321,10 @@ impl ClientBuilder {
     /// holds the mnemonic in plaintext. It must not be the
     /// `Self::storage_path` or async SQLite swap database, and its parent
     /// directory must exist.
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg(all(
+        feature = "sqlite",
+        not(all(target_arch = "wasm32", target_os = "unknown"))
+    ))]
     pub fn wallet_storage_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.wallet_storage_path = Some(path.into());
         self
@@ -1374,7 +1356,10 @@ impl ClientBuilder {
     /// Persist key indices in SQLite, automatically partitioned by signing wallet.
     /// The parent directory must exist. Mutually exclusive with [`Self::storage`]
     /// and [`Self::async_storage`].
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg(all(
+        feature = "sqlite",
+        not(all(target_arch = "wasm32", target_os = "unknown"))
+    ))]
     pub fn storage_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.storage_path = Some(path.into());
         self
@@ -1404,7 +1389,7 @@ impl ClientBuilder {
     /// `receive_to`). Omit if the client will only do EVM-side
     /// operations. A blank `identity_mnemonic` is filled with the client's
     /// mnemonic.
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
     pub fn arkade_config(mut self, config: crate::arkade::ArkadeConfig) -> Self {
         self.arkade_config = Some(config);
         self
@@ -1433,7 +1418,7 @@ impl ClientBuilder {
     /// replaced its funding could take both legs). Set 1 or more for a
     /// block-depth policy that does not rely on the funder's good behaviour.
     /// Change it later with [`Client::set_bitcoin_min_confirmations`].
-    #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+    #[cfg(all(feature = "bitcoin", not(target_family = "wasm")))]
     pub fn bitcoin_min_confirmations(mut self, confirmations: u32) -> Self {
         self.bitcoin_min_confirmations = Some(confirmations);
         self
@@ -1451,7 +1436,10 @@ impl ClientBuilder {
                 "ClientBuilder: mnemonic and xprv are mutually exclusive".to_string(),
             ));
         }
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        #[cfg(all(
+            feature = "sqlite",
+            not(all(target_arch = "wasm32", target_os = "unknown"))
+        ))]
         if self.xprv.is_some()
             && (self.wallet_storage.is_some() || self.wallet_storage_path.is_some())
         {
@@ -1464,19 +1452,28 @@ impl ClientBuilder {
                 "async_storage and storage are mutually exclusive".into(),
             ));
         }
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        #[cfg(all(
+            feature = "sqlite",
+            not(all(target_arch = "wasm32", target_os = "unknown"))
+        ))]
         if self.storage.is_some() && self.storage_path.is_some() {
             return Err(Error::Storage(
                 "storage and storage_path are mutually exclusive".into(),
             ));
         }
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        #[cfg(all(
+            feature = "sqlite",
+            not(all(target_arch = "wasm32", target_os = "unknown"))
+        ))]
         if self.async_storage.is_some() && self.storage_path.is_some() {
             return Err(Error::Storage(
                 "async_storage and storage_path are mutually exclusive".into(),
             ));
         }
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        #[cfg(all(
+            feature = "sqlite",
+            not(all(target_arch = "wasm32", target_os = "unknown"))
+        ))]
         let wallet_storage: Option<Arc<dyn WalletStorage>> =
             match (self.wallet_storage, self.wallet_storage_path) {
                 (Some(_), Some(_)) => {
@@ -1507,9 +1504,15 @@ impl ClientBuilder {
                 }
                 (None, None) => None,
             };
-        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        #[cfg(any(
+            not(feature = "sqlite"),
+            all(target_arch = "wasm32", target_os = "unknown")
+        ))]
         let wallet_storage = self.wallet_storage;
-        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        #[cfg(any(
+            not(feature = "sqlite"),
+            all(target_arch = "wasm32", target_os = "unknown")
+        ))]
         if self.xprv.is_some() && wallet_storage.is_some() {
             return Err(Error::InvalidSigner(
                 "ClientBuilder: an xprv is never persisted; remove wallet_storage".into(),
@@ -1542,7 +1545,10 @@ impl ClientBuilder {
                 "async_storage is scoped to another wallet; open it with this signer's derive_user_id_xpub()".into(),
             ));
         }
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        #[cfg(all(
+            feature = "sqlite",
+            not(all(target_arch = "wasm32", target_os = "unknown"))
+        ))]
         let storage: Arc<dyn SwapStorage> = match (self.storage, self.storage_path) {
             (Some(storage), _) => storage,
             (None, Some(path)) => Arc::new(crate::SqliteSwapStorage::open(
@@ -1551,13 +1557,16 @@ impl ClientBuilder {
             )?),
             (None, None) => Arc::new(InMemorySwapStorage::new()),
         };
-        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        #[cfg(any(
+            not(feature = "sqlite"),
+            all(target_arch = "wasm32", target_os = "unknown")
+        ))]
         let storage = self
             .storage
             .unwrap_or_else(|| Arc::new(InMemorySwapStorage::new()));
-        #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+        #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
         let mut arkade_config = self.arkade_config;
-        #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+        #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
         if let Some(config) = &mut arkade_config
             && config.identity_mnemonic.trim().is_empty()
             && let Some(mnemonic) = signer.mnemonic()
@@ -1583,33 +1592,25 @@ impl ClientBuilder {
             swap_ingestion: Arc::default(),
             process_records: Arc::default(),
             referral_code: self.referral_code,
-            #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+            #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
             arkade_config,
-            #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+            #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
             arkade_wallet: Arc::new(tokio::sync::OnceCell::new()),
-            #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+            #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
             arkade_execution: Arc::default(),
-            #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+            #[cfg(all(feature = "arkade", not(target_family = "wasm")))]
             wallet_execution: Arc::default(),
-            #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+            #[cfg(all(feature = "bitcoin", not(target_family = "wasm")))]
             bitcoin_execution: Arc::default(),
             quote_cache: Arc::default(),
             #[cfg(feature = "gasless")]
             evm_execution: Arc::default(),
             log,
-            #[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+            #[cfg(all(feature = "bitcoin", not(target_family = "wasm")))]
             bitcoin_depth: crate::observation::BitcoinDepth::new(self.bitcoin_min_confirmations),
-            #[cfg(all(
-                feature = "gasless",
-                feature = "native-rails",
-                not(target_family = "wasm")
-            ))]
+            #[cfg(all(feature = "gasless", feature = "arkade", not(target_family = "wasm")))]
             evm_readers: Arc::default(),
-            #[cfg(all(
-                feature = "gasless",
-                feature = "native-rails",
-                not(target_family = "wasm")
-            ))]
+            #[cfg(all(feature = "gasless", feature = "arkade", not(target_family = "wasm")))]
             shortfall_limit: Arc::default(),
         })
     }
@@ -1648,7 +1649,10 @@ fn stored_signer(storage: &dyn WalletStorage, supplied: Option<&Signer>) -> Resu
 }
 
 /// Whether two paths name the same file, including a file not created yet.
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(all(
+    feature = "sqlite",
+    not(all(target_arch = "wasm32", target_os = "unknown"))
+))]
 fn same_file(a: &Path, b: &Path) -> bool {
     let resolve = |path: &Path| {
         std::fs::canonicalize(path).ok().or_else(|| {
@@ -2060,12 +2064,13 @@ fn validate_sats(value: u128) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(feature = "native-rails", not(target_family = "wasm")))]
+#[cfg(all(feature = "arkade", not(target_family = "wasm")))]
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::storage::InMemoryWalletStorage;
 
+    #[cfg(feature = "sqlite")]
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
     fn arkade_config(identity_mnemonic: &str) -> crate::arkade::ArkadeConfig {
@@ -2170,6 +2175,7 @@ mod tests {
         assert!(client.wallet_execution.try_lock().is_ok());
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn an_async_sqlite_store_for_another_wallet_is_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -2200,6 +2206,7 @@ mod tests {
         assert!(build(own).is_ok());
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn wallet_storage_path_must_not_be_the_async_sqlite_database() {
         let dir = tempfile::tempdir().unwrap();
@@ -2224,6 +2231,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "sqlite")]
     #[test]
     fn storage_and_storage_path_keep_their_error() {
         let dir = tempfile::tempdir().unwrap();
@@ -2239,6 +2247,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn async_storage_excludes_the_sync_storage_options() {
         let dir = tempfile::tempdir().unwrap();

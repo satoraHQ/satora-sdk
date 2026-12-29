@@ -1,3 +1,8 @@
+// Without Arkade and EVM, Bitcoin is the only ledger, so its patterns are irrefutable.
+#![cfg_attr(
+    not(any(feature = "arkade", feature = "gasless")),
+    allow(irrefutable_let_patterns)
+)]
 use super::*;
 use crate::InMemorySwapStorage;
 use crate::StoredSwap;
@@ -111,6 +116,7 @@ fn setup_fixture(
     )
 }
 /// The invoice among the shared Lightning vectors that pays `hash`, in hex.
+#[cfg(feature = "arkade")]
 fn shared_invoice_paying(hash: &str) -> String {
     let vectors: serde_json::Value =
         serde_json::from_str(include_str!("../../../fixtures/lightning-invoices.json")).unwrap();
@@ -810,6 +816,7 @@ async fn cctp_recovery_waits_for_observed_funding_before_claiming() {
     assert_eq!(executor.calls.load(Ordering::SeqCst), 2);
 }
 
+#[cfg(feature = "arkade")]
 #[tokio::test]
 async fn arkade_wallet_funding_journal_counts_as_submitted_or_uncertain_funding() {
     use crate::arkade::ArkadeFunding;
@@ -865,6 +872,7 @@ async fn arkade_wallet_funding_journal_counts_as_submitted_or_uncertain_funding(
     }
 }
 
+#[cfg(feature = "arkade")]
 #[tokio::test]
 async fn an_arkade_funding_shown_unpaid_lets_an_expired_swap_complete() {
     use crate::arkade::ArkadeFunding;
@@ -905,6 +913,7 @@ async fn an_arkade_funding_shown_unpaid_lets_an_expired_swap_complete() {
     );
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_reopen_retains_timed_out_attempt_and_opt_in_options() {
     let (tracker, reader, executor, id) = setup(
@@ -944,6 +953,7 @@ async fn sqlite_reopen_retains_timed_out_attempt_and_opt_in_options() {
     assert_eq!(executor.calls.load(Ordering::SeqCst), 1);
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn restore_reports_unreadable_sqlite_rows_and_installs_the_rest() {
     let (tracker, reader, executor, id) = setup(0, TrackerOptions::default());
@@ -1261,6 +1271,7 @@ async fn panicking_reconcile_does_not_abort_siblings() {
         "the sibling finished its execution: {states:?}"
     );
 }
+#[cfg(feature = "arkade")]
 #[tokio::test]
 async fn swaps_stored_without_a_journal_are_adopted_after_restore() {
     use crate::arkade::StrictVhtlcOptions;
@@ -1929,6 +1940,7 @@ async fn a_manager_serves_the_trackers_of_one_client() {
     ));
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn a_client_with_async_storage_is_refused_before_tracking_starts() {
     let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -1957,4 +1969,115 @@ async fn a_client_with_async_storage_is_refused_before_tracking_starts() {
         "{:?}",
         tracker.err()
     );
+}
+
+/// A tracking journal whose client leg is Arkade, as a build with `arkade` writes
+/// it. A build without `arkade` has no type for that leg and reads these bytes.
+const ARKADE_JOURNAL: &str = include_str!("../../tests/fixtures/arkade-tracking-journal.json");
+
+#[cfg(feature = "arkade")]
+#[test]
+fn the_arkade_journal_fixture_is_what_this_build_writes() {
+    use bitcoin::hashes::Hash;
+    let ContractRef::Bitcoin { htlc, .. } = reference(200) else {
+        unreachable!()
+    };
+    let record = TrackingRecord {
+        version: TRACKING_VERSION,
+        enabled: true,
+        contracts: SwapContracts {
+            client: Some(ContractRef::Arkade {
+                options: crate::arkade::StrictVhtlcOptions {
+                    sender: htlc.refunder,
+                    receiver: htlc.claimer,
+                    server: htlc.claimer,
+                    preimage_hash: bitcoin::hashes::ripemd160::Hash::from_byte_array(
+                        htlc.hash_lock,
+                    ),
+                    refund_locktime: 200,
+                    unilateral_claim_delay: bitcoin::Sequence::from_height(10),
+                    unilateral_refund_delay: bitcoin::Sequence::from_height(20),
+                    unilateral_refund_without_receiver_delay: bitcoin::Sequence::from_height(30),
+                },
+                network: bitcoin::Network::Regtest,
+                expected_sats: 1000,
+            }),
+            server: None,
+        },
+        options: TrackingOptions::default(),
+        attempt: None,
+        completed_ms: None,
+        server_status: None,
+    };
+    assert_eq!(
+        serde_json::to_string_pretty(&record).unwrap(),
+        ARKADE_JOURNAL.trim_end()
+    );
+}
+
+#[cfg(not(feature = "arkade"))]
+#[tokio::test]
+async fn an_arkade_journal_is_skipped_when_disabled_and_refused_by_name_when_enabled() {
+    let (tracker, _, _, id) = setup_fixture("arkade_to_lightning", 0, TrackerOptions::default());
+    let refusal = invalid(crate::observation::ARKADE_LEG_REFUSAL).to_string();
+    let client_leg: serde_json::Value = serde_json::from_str(ARKADE_JOURNAL).unwrap();
+    let mut server_leg = client_leg.clone();
+    let contracts = &mut server_leg["contracts"];
+    contracts["server"] = contracts["client"].take();
+    for (mut journal, enabled) in [
+        (client_leg.clone(), false),
+        (client_leg, true),
+        (server_leg.clone(), false),
+        (server_leg, true),
+    ] {
+        journal["enabled"] = serde_json::json!(enabled);
+        tracker
+            .0
+            .client
+            .update_swap_metadata(
+                &id,
+                SwapMetadata {
+                    tracking: Some(journal),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let failures = tracker.restore().await.unwrap();
+        if enabled {
+            assert_eq!(failures, [(id.clone(), refusal.clone())]);
+        } else {
+            assert!(failures.is_empty(), "{failures:?}");
+        }
+        assert!(tracker.record(&id).await.is_err());
+        assert_eq!(tracker.resume(&id).await.unwrap_err().to_string(), refusal);
+    }
+}
+
+#[cfg(not(feature = "arkade"))]
+#[tokio::test]
+async fn without_arkade_an_arkade_leg_is_neither_referenced_nor_claimed() {
+    // Lightning to Arkade: the Arkade leg is the swap's only contract, and the
+    // client claims it.
+    let (tracker, _, _, id) = setup_fixture("lightning_to_arkade", 0, TrackerOptions::default());
+    let client = tracker.0.client.clone();
+    let references = client.contract_references(&id, &ReferenceOptions::default());
+    assert!(
+        matches!(&references, Err(Error::InvalidSwap(m)) if m == crate::observation::ARKADE_LEG_REFUSAL),
+        "{references:?}"
+    );
+    let claimer = AutoClaimer::new(
+        client,
+        AutoClaimConfig {
+            destination: Some(Arc::new(|_: &StoredSwap| Some("tark1".into()))),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    match claimer.execute(&id, &ActionKind::Claim).await {
+        Ok(ExecutionResult::NotSent(Error::InvalidSwap(message))) => {
+            assert_eq!(message, "claiming to Arkade requires the arkade feature");
+        }
+        Ok(_) => panic!("expected a refusal that sent nothing"),
+        Err(error) => panic!("expected a refusal that sent nothing, got {error}"),
+    }
 }

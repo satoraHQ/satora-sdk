@@ -23,6 +23,11 @@ impl ContractReader for BitcoinReader {
     }
     fn observe<'a>(&'a self, reference: &'a ContractRef) -> ObservationFuture<'a, Observation> {
         Box::pin(async move {
+            // Without Arkade and EVM, Bitcoin is the only ledger.
+            #[cfg_attr(
+                not(any(feature = "arkade", feature = "gasless")),
+                allow(irrefutable_let_patterns)
+            )]
             let ContractRef::Bitcoin {
                 htlc,
                 expected_sats,

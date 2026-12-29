@@ -29,8 +29,14 @@ crate-type = ["rlib"]
 default = ["native-tls", "native-rails"]
 native-tls = ["reqwest/native-tls", "tokio-tungstenite?/native-tls"]
 rustls-tls = ["reqwest/rustls-no-provider", "tokio-tungstenite?/rustls-tls-native-roots"]
-# Arkade, on-chain Bitcoin, and the tracker that coordinates both rails.
-native-rails = ["dep:ark-bdk-wallet", "dep:ark-fees", "dep:ark-rs", "dep:esplora-client"]
+# The full native profile, kept so existing feature lists keep building.
+native-rails = ["arkade", "bitcoin", "sqlite"]
+# On-chain Bitcoin execution (esplora, HTLC claim and refund, readers,
+# auto-claim) and the tracker. The `bitcoin` crate is always a dependency.
+bitcoin = ["dep:esplora-client"]
+# Arkade swaps and the built-in Arkade wallet. Its chain reads and boarding
+# go through the Bitcoin backends, and ark-rs keeps its contracts in SQLite.
+arkade = ["bitcoin", "dep:ark-bdk-wallet", "dep:ark-fees", "dep:ark-rs"]
 # Gasless EVM funding via ERC-4337 (EntryPoint v0.7) + EIP-7702 delegation
 # to a ZeroDev Kernel V3.3 implementation. Off by default: pulls in alloy,
 # so the base SDK (quote, create_swap) stays lean and the FFI / dotnet
@@ -43,8 +49,11 @@ gasless = [
   "dep:tower-service",
 ]
 
-electrum = ["native-rails", "dep:electrum-client"]
+electrum = ["bitcoin", "dep:electrum-client"]
 websocket = ["dep:tokio-tungstenite", "dep:futures-util", "dep:uuid"]
+# Bundled SQLite stores for swaps and the wallet seed, and the builders'
+# `storage_path` / `wallet_storage_path`. Native only.
+sqlite = ["dep:rusqlite"]
 
 [dependencies]
 # Crypto: HD wallet derivation, secp256k1, hashes.
@@ -87,7 +96,7 @@ electrum-client = { version = "0.24.1", optional = true }
 futures-util = { version = "0.3", optional = true, features = ["sink"] }
 uuid = { version = "1", optional = true }
 tokio-tungstenite = { version = "0.28", optional = true }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled"], optional = true }
 
 # Arkade VHTLC claim + balance + settle. `ark-rs` for the core VHTLC
 # script + gRPC client to arkd, `ark-bdk-wallet` for the on-chain
@@ -133,24 +142,28 @@ wiremock = "0.6"
 
 [[example]]
 name = "recovery"
-required-features = ["native-rails"]
+required-features = ["arkade", "sqlite"]
 
 [[example]]
 name = "tracking"
-required-features = ["native-rails"]
+required-features = ["bitcoin"]
 
 [[test]]
 name = "client_mock"
-required-features = ["native-rails"]
-
-[[test]]
-name = "openapi_schema"
-required-features = ["native-rails"]
+required-features = ["arkade"]
 
 [[test]]
 name = "readiness"
-required-features = ["native-rails"]
+required-features = ["arkade"]
+
+[[test]]
+name = "bitcoin_creation"
+required-features = ["bitcoin"]
 
 [[test]]
 name = "e2e_evm"
-required-features = ["native-rails"]
+required-features = ["bitcoin", "sqlite"]
+
+[[test]]
+name = "signer_storage"
+required-features = ["sqlite"]
