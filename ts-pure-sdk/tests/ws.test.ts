@@ -212,4 +212,20 @@ describe("createSwapStatusWatcher reconnect", () => {
     expect(frames.map((args) => args.length)).toEqual([64, 64, 2]);
     expect(frames.flat()).toEqual(ids);
   });
+
+  it("unsubscribes in frames of at most 64 ids", () => {
+    const watcher = createSwapStatusWatcher("https://api.example");
+    const onUpdate = vi.fn();
+    const ids = Array.from({ length: 130 }, (_, i) => `id${i}`);
+    watcher.subscribe(["kept", ...ids], onUpdate);
+    MockSocket.last().open();
+    watcher.unsubscribe(ids, onUpdate);
+
+    const frames = MockSocket.last()
+      .sent.filter((frame) => frame.op === "unsubscribe")
+      .map((frame) => frame.args);
+    expect(frames.map((args) => args.length)).toEqual([64, 64, 2]);
+    expect(frames.flat()).toEqual(ids);
+    expect(MockSocket.last().readyState).toBe(MockSocket.OPEN);
+  });
 });

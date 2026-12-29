@@ -27,14 +27,8 @@ const MAX_ARGS_PER_FRAME = 64;
 
 type Channel = "swap_status";
 
-interface SubscribeFrame {
-  op: "subscribe";
-  channel: Channel;
-  args: string[];
-}
-
-interface UnsubscribeFrame {
-  op: "unsubscribe";
+interface RequestFrame {
+  op: "subscribe" | "unsubscribe";
   channel: Channel;
   args: string[];
 }
@@ -83,7 +77,7 @@ export function createSwapStatusWatcher(baseUrl: string): SwapStatusWatcher {
       unlisten();
       reconnectAttempt = 0;
       const ids = Array.from(subscribers.keys());
-      if (ids.length > 0) sendSubscribe(ids);
+      if (ids.length > 0) send("subscribe", ids);
     });
 
     socket.addEventListener("message", (evt) => {
@@ -162,27 +156,17 @@ export function createSwapStatusWatcher(baseUrl: string): SwapStatusWatcher {
     reconnectTimer = setTimeout(reconnect, delay);
   }
 
-  function sendSubscribe(ids: string[]): void {
+  function send(op: RequestFrame["op"], ids: string[]): void {
     if (socket?.readyState !== WebSocket.OPEN) return;
-    // The server refuses a larger frame whole, and with it every snapshot.
+    // The server refuses a larger frame whole.
     for (let i = 0; i < ids.length; i += MAX_ARGS_PER_FRAME) {
-      const frame: SubscribeFrame = {
-        op: "subscribe",
+      const frame: RequestFrame = {
+        op,
         channel: "swap_status",
         args: ids.slice(i, i + MAX_ARGS_PER_FRAME),
       };
       socket.send(JSON.stringify(frame));
     }
-  }
-
-  function sendUnsubscribe(ids: string[]): void {
-    if (ids.length === 0 || socket?.readyState !== WebSocket.OPEN) return;
-    const frame: UnsubscribeFrame = {
-      op: "unsubscribe",
-      channel: "swap_status",
-      args: ids,
-    };
-    socket.send(JSON.stringify(frame));
   }
 
   function closeIfIdle(): void {
@@ -210,7 +194,7 @@ export function createSwapStatusWatcher(baseUrl: string): SwapStatusWatcher {
         toUnsubscribe.push(id);
       }
     }
-    if (toUnsubscribe.length > 0) sendUnsubscribe(toUnsubscribe);
+    if (toUnsubscribe.length > 0) send("unsubscribe", toUnsubscribe);
     closeIfIdle();
   }
 
@@ -227,7 +211,7 @@ export function createSwapStatusWatcher(baseUrl: string): SwapStatusWatcher {
         set.add(onUpdate);
       }
       ensureSocket();
-      if (newlyAdded.length > 0) sendSubscribe(newlyAdded);
+      if (newlyAdded.length > 0) send("subscribe", newlyAdded);
 
       return () => unsubscribe(ids, onUpdate);
     },
