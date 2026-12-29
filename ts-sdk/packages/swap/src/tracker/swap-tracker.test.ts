@@ -112,6 +112,153 @@ describe("SwapTracker", () => {
     expect(evm.registered.has(htlcKey(serverHtlc))).toBe(true);
   });
 
+  describe("parallel registration", () => {
+    const btcLeg = (i: number): HtlcRef => ({
+      ledger: "bitcoin",
+      address: `bc1q${i}`,
+      preimageHash: "h",
+      expectedSats: 0,
+    });
+    const twoLegged = (i: number): TrackedSwap => ({
+      ...swap,
+      swapId: `s${i}`,
+      clientHtlc: { ...clientHtlc, script: `51${i}` } as HtlcRef,
+      serverHtlc: btcLeg(i),
+    });
+
+    /** Bitcoin registrations stay pending until settled by address. */
+    function gated() {
+      const arkade = new FakeManager("arkade", 1_000);
+      const bitcoin = new FakeManager("bitcoin", 1_000);
+      const calls: { key: string; ok(): void; fail(): void }[] = [];
+      const register = bitcoin.register;
+      bitcoin.register = async (ref) => {
+        await register(ref); // like the real manager: the ref lands, then it reads
+        await new Promise<void>((resolve, reject) =>
+          calls.push({
+            key: htlcKey(ref),
+            ok: resolve,
+            fail: () => reject(new Error("esplora 429")),
+          }),
+        );
+      };
+      const tracker = new SwapTracker(
+        new Map<Ledger, ContractManager>([
+          ["arkade", arkade],
+          ["bitcoin", bitcoin],
+        ]),
+        { refreshIntervalMs: 1_000 },
+      );
+      return { arkade, bitcoin, calls, tracker };
+    }
+    const flush = () => new Promise<void>((resolve) => setTimeout(resolve));
+
+    it("registers at most 8 at once and keeps list order", async () => {
+      const { calls, tracker } = gated();
+      const swaps = Array.from({ length: 20 }, (_, i) => twoLegged(i));
+      const started = tracker.startTracking(swaps);
+      await flush();
+      expect(calls).toHaveLength(8);
+
+      calls[5].ok(); // a freed slot takes exactly the next swap
+      await flush();
+      expect(calls).toHaveLength(9);
+      expect(calls[8].key).toBe("bitcoin:bc1q8");
+
+      for (let i = 0; i < 20; i++) {
+        calls[i].ok();
+        await flush();
+      }
+      await started;
+      expect(tracker.trackedSwapIds()).toEqual(swaps.map((s) => s.swapId));
+      tracker.stop();
+    });
+
+    it("rolls back only the swap that fails while others are in flight", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const { arkade, calls, tracker } = gated();
+      const started = tracker.startTracking([0, 1, 2].map(twoLegged));
+      await flush();
+      calls[1].fail();
+      await flush();
+      calls[0].ok();
+      calls[2].ok();
+      await started;
+      expect(tracker.trackedSwapIds()).toEqual(["s0", "s2"]);
+      expect([...arkade.registered]).toEqual(["arkade:510", "arkade:512"]);
+      tracker.stop();
+      warn.mockRestore();
+    });
+
+    it("runs entries sharing an id or an HTLC one after another", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const { bitcoin, calls, tracker } = gated();
+      const sharesLeg = { ...twoLegged(1), serverHtlc: btcLeg(0) };
+      const started = tracker.startTracking([
+        twoLegged(0),
+        twoLegged(0),
+        sharesLeg,
+      ]);
+      await flush();
+      expect(calls).toHaveLength(1);
+      calls[0].ok();
+      await flush();
+      expect(calls).toHaveLength(2);
+      calls[1].fail(); // the last entry for an id decides, as when sequential
+      await flush();
+      expect(calls).toHaveLength(3);
+      calls[2].ok();
+      await started;
+      expect(tracker.trackedSwapIds()).toEqual(["s1"]);
+      // The failed entry's rollback did not take the shared leg with it.
+      expect(bitcoin.registered.has("bitcoin:bc1q0")).toBe(true);
+      tracker.stop();
+      warn.mockRestore();
+    });
+
+    it("stop() during start registers nothing more and starts no timer", async () => {
+      const { arkade, bitcoin, calls, tracker } = gated();
+      const onEvent = vi.spyOn(bitcoin, "onEvent");
+      const interval = vi.spyOn(globalThis, "setInterval");
+      const bitcoinFirst = (i: number): TrackedSwap => ({
+        ...twoLegged(i),
+        clientHtlc: btcLeg(i),
+        serverHtlc: { ...clientHtlc, script: `51${i}` } as HtlcRef,
+      });
+      const started = tracker.startTracking(
+        Array.from({ length: 20 }, (_, i) => bitcoinFirst(i)),
+      );
+      await flush();
+      tracker.stop();
+      calls[0].fail();
+      for (const call of calls) call.ok();
+      await started;
+      expect(calls).toHaveLength(8);
+      expect(bitcoin.registered.size).toBe(0);
+      expect(arkade.registered.size).toBe(0);
+      expect(tracker.trackedSwapIds()).toEqual([]);
+      expect(onEvent).not.toHaveBeenCalled();
+      expect(interval).not.toHaveBeenCalled();
+      interval.mockRestore();
+    });
+
+    it("track() during start leaves an in-flight swap alone and adds a new one", async () => {
+      const { calls, tracker } = gated();
+      const started = tracker.startTracking([twoLegged(0)]);
+      await flush();
+      await tracker.track(twoLegged(0)); // already in flight
+      expect(calls).toHaveLength(1);
+      const added = tracker.track(twoLegged(1));
+      await flush();
+      calls[1].ok();
+      await added;
+      calls[0].ok();
+      await started;
+      expect(tracker.trackedSwapIds()).toEqual(["s0", "s1"]);
+      tracker.stop();
+    });
+  });
+
   it("does not refresh a manager with no registered legs", async () => {
     const arkade = new FakeManager("arkade", 1_000);
     const evm = new FakeManager("evm", 1_000);

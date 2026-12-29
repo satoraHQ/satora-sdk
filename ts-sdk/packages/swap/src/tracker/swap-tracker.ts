@@ -15,7 +15,12 @@ import type { SwapStatus } from "@lendasat/lendaswap-sdk-pure";
 import { deriveSwapActions } from "../actions/derive.js";
 import { deriveSwapStatus } from "../actions/status.js";
 import type { HtlcObservation, SwapActions } from "../actions/types.js";
-import type { ContractManager, HtlcRef, Ledger } from "../contracts/types.js";
+import {
+  type ContractManager,
+  type HtlcRef,
+  htlcKey,
+  type Ledger,
+} from "../contracts/types.js";
 
 /**
  * A swap the tracker watches: its HTLC legs + refund locktimes (from the recovery
@@ -83,6 +88,12 @@ const HINT_REREAD_DELAYS_MS = [1_000, 2_000, 4_000, 8_000];
 
 export const DEFAULT_AT_RISK_RECONCILE_INTERVAL_MS = 60_000;
 const RETRY_UNREGISTERED_INTERVAL_MS = 60_000;
+/**
+ * Swaps registered at once by `startTracking`. Registering a Bitcoin leg reads
+ * the chain, so one at a time costs a round trip per swap; the cap keeps a long
+ * swap list from piling onto the public Esplora fallback.
+ */
+const REGISTER_CONCURRENCY = 8;
 
 export class SwapTracker {
   readonly #managers: Map<Ledger, ContractManager>;
@@ -102,6 +113,8 @@ export class SwapTracker {
   readonly #atRiskReconcileIntervalMs: () => number;
   #lastAtRiskReconcileAt = 0;
   #lastRetryAt = 0;
+  /** Bumped by {@link stop}, so a start still in flight knows to give up. */
+  #run = 0;
   #eventUnsubs: Array<() => void> = [];
   #timer: ReturnType<typeof setInterval> | undefined;
   /** Pending follow-up read per swap, see {@link HINT_REREAD_DELAYS_MS}. */
@@ -134,37 +147,9 @@ export class SwapTracker {
 
   /** Register each swap's on-chain leg(s), subscribe to manager events, and seed state. */
   async startTracking(swaps: TrackedSwap[]): Promise<void> {
-    for (const swap of swaps) {
-      // Skip a swap with an unreachable leg rather than letting register() throw
-      // and abort tracking for every other swap too. It simply goes untracked.
-      if (!this.canObserve(swap)) {
-        console.warn(
-          `SwapTracker: skipping swap ${swap.swapId} — a leg is on a chain this client can't reach (configure it to track this swap)`,
-        );
-        continue;
-      }
-      // Isolate per swap: register() reads the chain, so one indexer hiccup
-      // must not abort tracking for every other swap (and with it the
-      // auto-claim worker). Roll the failed swap back and carry on; the tick
-      // retries it on the at-risk cadence.
-      this.#swaps.set(swap.swapId, swap);
-      const registered: HtlcRef[] = [];
-      try {
-        for (const leg of legsOf(swap)) {
-          await this.#managerFor(leg).register(leg);
-          registered.push(leg);
-        }
-      } catch (error) {
-        this.#swaps.delete(swap.swapId);
-        for (const leg of registered)
-          void this.#managerFor(leg).unregister(leg);
-        this.#unregistered.set(swap.swapId, swap);
-        console.warn(
-          `SwapTracker: swap ${swap.swapId} not tracked yet, registering its legs failed (will retry):`,
-          error,
-        );
-      }
-    }
+    const run = this.#run;
+    await this.#registerAll(swaps, run);
+    if (run !== this.#run) return;
     for (const manager of new Set(this.#managers.values())) {
       this.#eventUnsubs.push(manager.onEvent(() => this.#recomputeAll()));
     }
@@ -173,6 +158,7 @@ export class SwapTracker {
     // clock is only populated on refresh (Arkade's MTP) stays `undefined` and the
     // recompute bails forever — nothing is ever emitted.
     await this.#refreshManagers();
+    if (run !== this.#run) return;
     this.#recomputeAll();
     // Tick onward: local recomputes off extrapolated clocks, plus the gated
     // at-risk chain reconcile. The prime above counts as the first reconcile.
@@ -183,6 +169,67 @@ export class SwapTracker {
         () => void this.#tick(),
         this.#refreshIntervalMs,
       );
+  }
+
+  /**
+   * Register `swaps` in list order, {@link REGISTER_CONCURRENCY} at a time.
+   * Entries sharing a swap id or an HTLC still go one after another: they share
+   * manager state, so one's rollback must not undo the other's registration.
+   */
+  async #registerAll(swaps: TrackedSwap[], run: number): Promise<void> {
+    /** Swap id / HTLC key → the last registration started on it. */
+    const latest = new Map<string, Promise<void>>();
+    let next = 0;
+    const worker = async () => {
+      while (next < swaps.length && run === this.#run) {
+        const swap = swaps[next++];
+        const keys = [`swap:${swap.swapId}`, ...legsOf(swap).map(htlcKey)];
+        // Only ever waits on earlier entries, so workers cannot deadlock.
+        const registration = Promise.all(
+          keys.map((key) => latest.get(key)),
+        ).then(() => this.#registerSwap(swap, run));
+        for (const key of keys) latest.set(key, registration);
+        await registration;
+      }
+    };
+    await Promise.all(Array.from({ length: REGISTER_CONCURRENCY }, worker));
+  }
+
+  /** Register one swap's legs in order; on failure, roll back and park it for retry. */
+  async #registerSwap(swap: TrackedSwap, run: number): Promise<void> {
+    if (run !== this.#run) return;
+    // Skip a swap with an unreachable leg rather than letting register() throw
+    // and abort tracking for every other swap too. It simply goes untracked.
+    if (!this.canObserve(swap)) {
+      console.warn(
+        `SwapTracker: skipping swap ${swap.swapId} — a leg is on a chain this client can't reach (configure it to track this swap)`,
+      );
+      return;
+    }
+    // Isolate per swap: register() reads the chain, so one indexer hiccup
+    // must not abort tracking for every other swap (and with it the
+    // auto-claim worker). Roll the failed swap back and carry on; the tick
+    // retries it on the at-risk cadence.
+    this.#swaps.set(swap.swapId, swap);
+    const registered: HtlcRef[] = [];
+    try {
+      for (const leg of legsOf(swap)) {
+        await this.#managerFor(leg).register(leg);
+        // stop() already released the legs registered so far. Releasing them
+        // again could undo a newer tracker's registration on a shared manager.
+        if (run !== this.#run) return;
+        registered.push(leg);
+      }
+    } catch (error) {
+      if (run !== this.#run) return;
+      this.#swaps.delete(swap.swapId);
+      for (const leg of registered) void this.#managerFor(leg).unregister(leg);
+      this.#unregistered.set(swap.swapId, swap);
+      console.warn(
+        `SwapTracker: swap ${swap.swapId} not tracked yet, registering its legs failed (will retry):`,
+        error,
+      );
+    }
   }
 
   /**
@@ -444,6 +491,7 @@ export class SwapTracker {
    * never disposed.
    */
   stop(): void {
+    this.#run++;
     if (this.#timer) clearInterval(this.#timer);
     this.#timer = undefined;
     for (const swapId of [...this.#hintRereads.keys()])
