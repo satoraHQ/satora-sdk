@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client } from "../src/client.js";
 import { deriveEvmAddress } from "../src/evm/signing.js";
-import { bytesToHex } from "../src/signer/index.js";
+import { bytesToHex, Signer } from "../src/signer/index.js";
 import {
   InMemorySwapStorage,
   InMemoryWalletStorage,
@@ -58,7 +58,7 @@ function recoveredAt(
 ) {
   return {
     ...swapResponse({ clientEvmAddress: depositor, gasless: true }),
-    id: `00000000-0000-4000-8000-00000000000${index}`,
+    id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
     status,
     index,
     evm_hash_lock: bytesToHex(
@@ -170,6 +170,111 @@ describe("which recovered swap lends its account", () => {
     );
   });
 
+  it("lends an expired swap's account to a gasless retry only", async () => {
+    for (const gasless of [true, false]) {
+      const { client, stored } = await linked(
+        new InMemorySwapStorage(),
+        (client) => {
+          const account = deriveEvmAddress(
+            client.deriveSwapParamsAtIndex(0).secretKey,
+          );
+          return [
+            recoveredAt(client, 0, account, "expired"),
+            { ...recoveredAt(client, 2, account), gasless },
+          ];
+        },
+      );
+      expect(stored.evmDepositorSecretKey).toBe(
+        gasless
+          ? bytesToHex(client.deriveSwapParamsAtIndex(0).secretKey)
+          : undefined,
+      );
+      expect(stored.evmDepositorKeyIndex).toBe(gasless ? 0 : undefined);
+    }
+  });
+
+  it.each([
+    "clientrefunded",
+    "clientrefundedserverrefunded",
+  ])("lends a %s swap's account to its continuation", async (status) => {
+    const { client, stored } = await linked(
+      new InMemorySwapStorage(),
+      (client) => {
+        const account = deriveEvmAddress(
+          client.deriveSwapParamsAtIndex(1).secretKey,
+        );
+        return [
+          recoveredAt(client, 0, account, "pending"),
+          recoveredAt(client, 1, account, status),
+          { ...recoveredAt(client, 2, account), gasless: false },
+        ];
+      },
+    );
+    expect(stored.evmDepositorSecretKey).toBe(
+      bytesToHex(client.deriveSwapParamsAtIndex(1).secretKey),
+    );
+    expect(stored.evmDepositorKeyIndex).toBe(1);
+  });
+
+  it("lends each of one swap's accounts to the borrower that names it", async () => {
+    const [rust] = vectors.swaps.filter((swap) => swap.keyIndex === 0);
+    const { client, storage } = await recovering(() => ({
+      next_index: 5,
+      scanned_until: 4,
+      swaps,
+    }));
+    const account = deriveEvmAddress(
+      client.deriveSwapParamsAtIndex(0).secretKey,
+    );
+    const swaps = [
+      recoveredAt(client, 0, account, "expired"),
+      recoveredAt(client, 1, account),
+      recoveredAt(client, 2, rust.perSwapEvmAddress),
+      recoveredAt(client, 3, account),
+      recoveredAt(client, 4, "0x90f79bf6eb2c4f870365e785982e1f101e93b906"),
+    ];
+    const result = await client.recoverSwaps();
+    const lent = result.swaps.map((swap) => [
+      swap.evmDepositorKeyIndex,
+      swap.evmDepositorSecretKey &&
+        deriveEvmAddress(swap.evmDepositorSecretKey).toLowerCase(),
+    ]);
+    expect(lent).toEqual([
+      [undefined, undefined],
+      [0, account.toLowerCase()],
+      [0, rust.perSwapEvmAddress],
+      [0, account.toLowerCase()],
+      [undefined, undefined],
+    ]);
+    expect(await storage.getAll()).toEqual(result.swaps);
+  });
+
+  it("derives each index a bounded number of times, however many swaps look for an account", async () => {
+    const count = 12;
+    const { client } = await recovering(() => ({
+      next_index: count,
+      scanned_until: count - 1,
+      swaps,
+    }));
+    // The wallet-level account old gasless swaps deposited from: no swap's own
+    // key and no lender matches it, so every swap checks every earlier one.
+    const swaps = Array.from({ length: count }, (_, index) =>
+      recoveredAt(client, index, client.getEvmAddress(), "expired"),
+    );
+    const swapKeys = vi.spyOn(Signer.prototype, "deriveSwapParams");
+    const rustKeys = vi.spyOn(Signer.prototype, "deriveRustSwapEvmKey");
+    const { swaps: recovered } = await client.recoverSwaps();
+    expect(recovered).toHaveLength(count);
+    // Once for the swap itself, once more as a possible lender.
+    for (const derive of [swapKeys, rustKeys]) {
+      const perIndex = new Map<number, number>();
+      for (const [index] of derive.mock.calls)
+        perIndex.set(index, (perIndex.get(index) ?? 0) + 1);
+      expect(perIndex.size).toBe(count);
+      expect(Math.max(...perIndex.values())).toBeLessThanOrEqual(2);
+    }
+  });
+
   it("never lends a later swap's account", async () => {
     const storage = new InMemorySwapStorage();
     const { stored } = await linked(storage, (client) => {
@@ -188,7 +293,10 @@ describe("which recovered swap lends its account", () => {
     expect(stored.evmDepositorSecretKey).toBeUndefined();
   });
 
-  it("never lends through a record this seed does not derive", async () => {
+  it.each([
+    ["nothing", false],
+    ["the seed's own record at that index", true],
+  ])("never lends through a record this seed does not derive, but lends through %s", async (_name, genuine) => {
     // A record left by another wallet at index 0, naming this seed's account.
     const storage = new InMemorySwapStorage();
     const other = await Client.builder()
@@ -220,9 +328,14 @@ describe("which recovered swap lends its account", () => {
         storedAt: 0,
         updatedAt: 0,
       } as unknown as StoredSwap);
-      return [recoveredAt(client, 2, account)];
+      // Stored after the foreign record, so recovery meets that one first.
+      return [
+        ...(genuine ? [recoveredAt(client, 0, account, "expired")] : []),
+        recoveredAt(client, 2, account),
+      ];
     });
-    expect(stored.evmDepositorSecretKey).toBeUndefined();
+    expect(stored.evmDepositorKeyIndex).toBe(genuine ? 0 : undefined);
+    expect(Boolean(stored.evmDepositorSecretKey)).toBe(genuine);
   });
 
   it("keeps a depositor pinned while recovery scanned", async () => {

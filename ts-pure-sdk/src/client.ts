@@ -3517,6 +3517,12 @@ export class Client {
 
     if (this.#swapStorage) {
       const recovered = await this.#swapStorage.getAll();
+      // Deriving an index's keys costs milliseconds and does not depend on the
+      // swap looking for its account, so each index is derived once per pass.
+      const lendableKeys = new Map<
+        number,
+        { secretKey: string; address: string }[]
+      >();
       for (const current of recovered) {
         if (current.evmFundingTerms?.depositor || current.evmDepositorSecretKey)
           continue;
@@ -3527,7 +3533,8 @@ export class Client {
         const depositor = response.client_evm_address?.toLowerCase();
         if (
           !depositor ||
-          [current.secretKey, ...this.#rustSwapEvmKeys(current.keyIndex)].some(
+          deriveEvmAddress(current.secretKey).toLowerCase() === depositor ||
+          this.#rustSwapEvmKeys(current.keyIndex).some(
             (key) => deriveEvmAddress(key).toLowerCase() === depositor,
           )
         )
@@ -3547,14 +3554,18 @@ export class Client {
             candidate.keyIndex >= current.keyIndex
           )
             continue;
-          const [swapKey, ...rustKeys] = this.#swapEvmKeysAt(
-            candidate.keyIndex,
-          );
-          if (!sameEvmKey(swapKey, candidate.secretKey)) continue;
-          const secretKey = [swapKey, ...rustKeys].find(
-            (key) => deriveEvmAddress(key).toLowerCase() === depositor,
-          );
-          if (secretKey) {
+          let keys = lendableKeys.get(candidate.keyIndex);
+          if (!keys) {
+            keys = this.#swapEvmKeysAt(candidate.keyIndex).map((secretKey) => ({
+              secretKey,
+              address: deriveEvmAddress(secretKey).toLowerCase(),
+            }));
+            lendableKeys.set(candidate.keyIndex, keys);
+          }
+          const secretKey = keys.find(
+            (key) => key.address === depositor,
+          )?.secretKey;
+          if (secretKey && sameEvmKey(keys[0].secretKey, candidate.secretKey)) {
             lent = { keyIndex: candidate.keyIndex, secretKey };
             break;
           }
