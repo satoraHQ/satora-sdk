@@ -56,8 +56,53 @@ function build(serverUrl = "http://localhost:3333") {
   };
 }
 
+/** Stand in for a page: global events with a count of live listeners. */
+function stubPage() {
+  const listeners = new Map<string, Set<(event: Event) => void>>();
+  const page = { visibilityState: "visible" };
+  vi.stubGlobal("document", page);
+  vi.stubGlobal(
+    "addEventListener",
+    (type: string, cb: (event: Event) => void) => {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)?.add(cb);
+    },
+  );
+  vi.stubGlobal(
+    "removeEventListener",
+    (type: string, cb: (event: Event) => void) =>
+      listeners.get(type)?.delete(cb),
+  );
+  return {
+    page,
+    fire(type: string) {
+      for (const cb of listeners.get(type) ?? []) cb(new Event(type));
+      vi.advanceTimersByTime(0);
+    },
+    count: () => [...listeners.values()].reduce((n, set) => n + set.size, 0),
+  };
+}
+
+/** Start, drop, and fail retries until 65ms of the 80ms backoff are left. */
+function intoLongBackoff() {
+  vi.useFakeTimers();
+  const built = build();
+  built.src.subscribe(["a"]);
+  built.src.start();
+  built.last().open();
+  built.last().onclose?.();
+  for (const delay of [10, 20, 40]) {
+    vi.advanceTimersByTime(delay);
+    built.last().onclose?.();
+  }
+  vi.advanceTimersByTime(15);
+  expect(built.sockets).toHaveLength(4);
+  return built;
+}
+
 describe("WsStatusSource", () => {
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
@@ -277,5 +322,108 @@ describe("WsStatusSource", () => {
     expect(last().closed).toBe(true);
     vi.advanceTimersByTime(1_000);
     expect(sockets.length).toBe(1);
+  });
+
+  it("reconnects at once on online, re-subscribes and signals the gap", () => {
+    const { fire } = stubPage();
+    const { src, sockets, last } = intoLongBackoff();
+    const reconnects = vi.fn();
+    src.onReconnect(reconnects);
+
+    fire("online");
+    expect(sockets).toHaveLength(5);
+    last().open();
+    expect(last().frames()).toEqual([
+      { op: "subscribe", channel: "swap_status", args: ["a"] },
+    ]);
+    expect(reconnects).toHaveBeenCalledTimes(1);
+  });
+
+  it("reconnects when a hidden page becomes visible, not when it hides", () => {
+    const { fire, page } = stubPage();
+    const { sockets } = intoLongBackoff();
+
+    page.visibilityState = "hidden";
+    fire("visibilitychange");
+    expect(sockets).toHaveLength(4);
+    page.visibilityState = "visible";
+    fire("visibilitychange");
+    expect(sockets).toHaveLength(5);
+  });
+
+  it("opens one socket however often online flaps", () => {
+    const { fire } = stubPage();
+    const { sockets } = intoLongBackoff();
+
+    for (let i = 0; i < 20; i++) fire("online");
+    expect(sockets).toHaveLength(5);
+    vi.advanceTimersByTime(1_000); // the cancelled backoff must not fire either
+    expect(sockets).toHaveLength(5);
+  });
+
+  it("spaces attempts by the backoff floor when each one fails", () => {
+    const { fire } = stubPage();
+    const { sockets, last } = intoLongBackoff();
+
+    // An event every 1ms for 50ms, against a server that refuses every attempt.
+    let seen = sockets.length;
+    const failNew = () => {
+      if (sockets.length === seen) return;
+      seen = sockets.length;
+      last().onclose?.();
+    };
+    for (let i = 0; i < 50; i++) {
+      fire("online");
+      failNew();
+      vi.advanceTimersByTime(1);
+      failNew();
+    }
+    expect(sockets.length - 4).toBeGreaterThanOrEqual(4);
+    expect(sockets.length - 4).toBeLessThanOrEqual(6);
+  });
+
+  it("restarts the backoff when the attempt in flight at online fails", () => {
+    const { fire } = stubPage();
+    const { sockets, last } = intoLongBackoff();
+    vi.advanceTimersByTime(65);
+    expect(sockets).toHaveLength(5); // connecting
+
+    fire("online");
+    expect(sockets).toHaveLength(5);
+    last().onclose?.();
+    vi.advanceTimersByTime(10); // not the 100ms that were next
+    expect(sockets).toHaveLength(6);
+  });
+
+  it("listens only while disconnected", () => {
+    vi.useFakeTimers();
+    const { count } = stubPage();
+    const { src, last } = build();
+    src.start();
+    last().open();
+    expect(count()).toBe(0);
+
+    last().onclose?.();
+    expect(count()).toBe(2);
+    vi.advanceTimersByTime(10);
+    last().open();
+    expect(count()).toBe(0);
+
+    last().onclose?.();
+    expect(count()).toBe(2);
+    src.stop();
+    expect(count()).toBe(0);
+  });
+
+  it("keeps the exponential backoff without global events", () => {
+    vi.stubGlobal("addEventListener", undefined);
+    vi.stubGlobal("removeEventListener", undefined);
+    vi.stubGlobal("document", undefined);
+    const { sockets } = intoLongBackoff();
+
+    vi.advanceTimersByTime(64);
+    expect(sockets).toHaveLength(4);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(5);
   });
 });

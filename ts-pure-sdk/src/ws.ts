@@ -22,6 +22,8 @@ export interface SwapStatusWatcher {
 
 const MIN_RECONNECT_MS = 1000;
 const MAX_RECONNECT_MS = 30000;
+/** Server limit, mirrored from `swap/src/api/ws.rs`. */
+const MAX_ARGS_PER_FRAME = 64;
 
 type Channel = "swap_status";
 
@@ -69,13 +71,16 @@ export function createSwapStatusWatcher(baseUrl: string): SwapStatusWatcher {
   let reconnectAttempt = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let closingIntentionally = false;
+  let lastAttemptAt = 0;
 
   function ensureSocket(): void {
     if (socket && socket.readyState !== WebSocket.CLOSED) return;
     closingIntentionally = false;
+    lastAttemptAt = performance.now();
     socket = new WebSocket(url);
 
     socket.addEventListener("open", () => {
+      unlisten();
       reconnectAttempt = 0;
       const ids = Array.from(subscribers.keys());
       if (ids.length > 0) sendSubscribe(ids);
@@ -111,27 +116,63 @@ export function createSwapStatusWatcher(baseUrl: string): SwapStatusWatcher {
     });
   }
 
+  // Listeners exist only while disconnected. Runtimes without global events
+  // (Node, React Native) just keep the backoff.
+  function listen(): void {
+    globalThis.addEventListener?.("online", wake);
+    globalThis.addEventListener?.("visibilitychange", wake);
+  }
+
+  function unlisten(): void {
+    globalThis.removeEventListener?.("online", wake);
+    globalThis.removeEventListener?.("visibilitychange", wake);
+  }
+
+  /** The network is back or the page is visible again: skip the backoff. */
+  function wake(event: Event): void {
+    if (
+      event.type === "visibilitychange" &&
+      globalThis.document?.visibilityState !== "visible"
+    )
+      return;
+    reconnectAttempt = 0;
+    if (!reconnectTimer) return; // an attempt is already in flight
+    clearTimeout(reconnectTimer);
+    // Flapping events never bring attempts closer than the backoff floor.
+    const sinceLast = performance.now() - lastAttemptAt;
+    reconnectTimer = setTimeout(
+      reconnect,
+      Math.max(0, MIN_RECONNECT_MS - sinceLast),
+    );
+  }
+
+  function reconnect(): void {
+    reconnectTimer = null;
+    if (subscribers.size > 0) ensureSocket();
+  }
+
   function scheduleReconnect(): void {
+    listen();
     if (reconnectTimer) return;
     const delay = Math.min(
       MAX_RECONNECT_MS,
       MIN_RECONNECT_MS * 2 ** reconnectAttempt,
     );
     reconnectAttempt += 1;
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = null;
-      if (subscribers.size > 0) ensureSocket();
-    }, delay);
+    reconnectTimer = setTimeout(reconnect, delay);
   }
 
   function sendSubscribe(ids: string[]): void {
-    if (ids.length === 0 || socket?.readyState !== WebSocket.OPEN) return;
-    const frame: SubscribeFrame = {
-      op: "subscribe",
-      channel: "swap_status",
-      args: ids,
-    };
-    socket.send(JSON.stringify(frame));
+    if (socket?.readyState !== WebSocket.OPEN) return;
+    // The server refuses a larger frame whole, and with it every snapshot.
+    for (let i = 0; i < ids.length; i += MAX_ARGS_PER_FRAME) {
+      const frame: SubscribeFrame = {
+        op: "subscribe",
+        channel: "swap_status",
+        args: ids.slice(i, i + MAX_ARGS_PER_FRAME),
+      };
+      socket.send(JSON.stringify(frame));
+    }
   }
 
   function sendUnsubscribe(ids: string[]): void {
@@ -147,6 +188,7 @@ export function createSwapStatusWatcher(baseUrl: string): SwapStatusWatcher {
   function closeIfIdle(): void {
     if (subscribers.size > 0) return;
     closingIntentionally = true;
+    unlisten();
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;

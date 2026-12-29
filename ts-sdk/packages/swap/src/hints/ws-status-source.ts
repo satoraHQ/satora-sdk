@@ -76,6 +76,7 @@ export class WsStatusSource {
   #hadDisruption = false;
   #backoffMs: number;
   #reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  #lastAttemptAt = 0;
 
   constructor(options: WsStatusSourceOptions) {
     this.#url = toWsUrl(options.serverUrl);
@@ -95,6 +96,7 @@ export class WsStatusSource {
   /** Close the connection and stop reconnecting. */
   stop(): void {
     this.#stopped = true;
+    this.#unlisten();
     if (this.#reconnectTimer) clearTimeout(this.#reconnectTimer);
     this.#reconnectTimer = undefined;
     this.#open = false;
@@ -180,9 +182,11 @@ export class WsStatusSource {
 
   #connect(): void {
     this.#reconnectTimer = undefined;
+    this.#lastAttemptAt = performance.now();
     const ws = this.#factory(this.#url);
     this.#ws = ws;
     ws.onopen = () => {
+      this.#unlisten();
       this.#backoffMs = this.#reconnectMinMs; // reset backoff on a good connection
       // Promote while still marked closed, so the queued ids ride along in the
       // single full resend below instead of being sent twice.
@@ -204,11 +208,43 @@ export class WsStatusSource {
     this.#open = false;
     this.#ws = undefined;
     this.#hadDisruption = true;
-    if (this.#stopped || this.#reconnectTimer) return;
+    if (this.#stopped) return;
+    this.#listen();
+    if (this.#reconnectTimer) return;
     const delay = this.#backoffMs;
     this.#backoffMs = Math.min(this.#backoffMs * 2, this.#reconnectMaxMs);
     this.#reconnectTimer = setTimeout(() => this.#connect(), delay);
   }
+
+  // Listeners exist only while disconnected. Runtimes without global events
+  // (Node, React Native) just keep the backoff.
+  #listen(): void {
+    globalThis.addEventListener?.("online", this.#wake);
+    globalThis.addEventListener?.("visibilitychange", this.#wake);
+  }
+
+  #unlisten(): void {
+    globalThis.removeEventListener?.("online", this.#wake);
+    globalThis.removeEventListener?.("visibilitychange", this.#wake);
+  }
+
+  /** The network is back or the page is visible again: skip the backoff. */
+  readonly #wake = (event: Event): void => {
+    if (
+      event.type === "visibilitychange" &&
+      globalThis.document?.visibilityState !== "visible"
+    )
+      return;
+    this.#backoffMs = this.#reconnectMinMs;
+    if (!this.#reconnectTimer) return; // an attempt is already in flight
+    clearTimeout(this.#reconnectTimer);
+    // Flapping events never bring attempts closer than the backoff floor.
+    const sinceLast = performance.now() - this.#lastAttemptAt;
+    this.#reconnectTimer = setTimeout(
+      () => this.#connect(),
+      Math.max(0, this.#reconnectMinMs - sinceLast),
+    );
+  };
 
   #handleMessage(data: unknown): void {
     if (typeof data !== "string") return;
